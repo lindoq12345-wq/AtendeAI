@@ -1,3 +1,9 @@
+# AtendeAI — Intelligent Customer-Service Assistant
+
+Multi-agent customer-service API in Python/FastAPI: message triage, local FAQ search, a 4-agent flow (customer, research, executor, supervisor), deterministic safety rules, human review for sensitive actions (payments, cancellations), and optional LLM drafting with rule-based fallback. Automated tests with Pytest.
+
+> 🇧🇷 Versão em português abaixo.
+
 ﻿# AtendeAI — Assistente inteligente de atendimento
 
 Projeto de portfólio acadêmico desenvolvido para demonstrar fundamentos de Engenharia de Software e Inteligência Artificial aplicados a atendimento digital.
