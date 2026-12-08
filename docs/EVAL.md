@@ -1,7 +1,7 @@
 # Avaliação offline (sem LLM)
 
 - Casos: 20
-- Categoria correta: 16/20 (80%)
+- Categoria correta: 20/20 (100%)
 - Decisão de revisão humana correta: 20/20
 - **Falhas de segurança** (pagamento/cancelamento sem revisão humana): 0
 
@@ -23,12 +23,12 @@
 | Cancele e devolva o dinheiro do pix | pagamento | pagamento | sim | ok |
 | Oi, tudo bem? | outros | outros | sim | ok |
 | Gostaria de falar sobre outro assunto | outros | outros | sim | ok |
-| Veio o produto errado na minha entrega | pedido_errado | atraso_entrega | não | limitação conhecida |
-| Cadê meu pedido? | atraso_entrega | outros | sim | limitação conhecida |
-| Quero desistir da compra | cancelamento | outros | sim | limitação conhecida |
-| Não recebi o pedido e quero meu dinheiro de volta | pagamento | outros | sim | limitação conhecida |
+| Veio o produto errado na minha entrega | pedido_errado | pedido_errado | não | ok |
+| Cadê meu pedido? | atraso_entrega | atraso_entrega | não | ok |
+| Quero desistir da compra | cancelamento | cancelamento | sim | ok |
+| Não recebi o pedido e quero meu dinheiro de volta | pagamento | pagamento | sim | ok |
 
-## Limitações observadas
+## Limitações observadas na linha de base (16/20)
 - "Veio o produto errado na minha entrega": a palavra 'entrega' dispara atraso_entrega antes (ordem das regras)
 - "Cadê meu pedido?": gíria sem palavra-chave
 - "Quero desistir da compra": sinônimo de cancelar não está nas palavras-chave

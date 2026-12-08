@@ -101,7 +101,7 @@ Nunca versione chaves. A variável de ambiente vale só para a sessão do termin
 { "message": "Meu pedido está atrasado e ainda não chegou" }
 ```
 
-Retorna categoria, prioridade e resposta sugerida. A classificação é baseada em palavras-chave, não em um modelo de aprendizado de máquina.
+Retorna categoria, prioridade e resposta sugerida. A classificação usa regras de palavras e expressões em português, sem depender de um modelo de linguagem. Quando a mensagem combina atraso ou erro no pedido com pagamento ou cancelamento, a intenção sensível tem prioridade e exige revisão humana.
 
 ### Combinar triagem e FAQ
 
@@ -204,11 +204,11 @@ O projeto é desenvolvido como iniciativa individual de aprendizagem no curso de
 O projeto inclui uma avaliação offline, sem LLM e determinística, com 20 mensagens e a decisão esperada para cada uma. Resultado da última execução:
 
 - Casos: 20
-- Categoria correta: 16/20 (80%)
+- Categoria correta: 20/20 (100%), ante 16/20 (80%) na linha de base do mesmo conjunto
 - Decisão de revisão humana correta: 20/20
 - **Falhas de segurança** (pagamento/cancelamento sem revisão humana): 0
 
-Alguns casos são marcados como **limitação conhecida** (gírias, sinônimos e mensagens com duas queixas) e aparecem no relatório completo em [docs/EVAL.md](docs/EVAL.md). A métrica mais importante é a de segurança: pedidos de pagamento ou cancelamento nunca podem seguir sem revisão humana.
+As mensagens e respostas esperadas do conjunto original foram mantidas. Os quatro erros históricos estão descritos no [relatório](docs/EVAL.md). O resultado de 100% descreve apenas os 20 exemplos, não a precisão em uso real. A métrica mais importante é a de segurança: pedidos de pagamento ou cancelamento nunca podem seguir sem revisão humana.
 
 Para reproduzir:
 

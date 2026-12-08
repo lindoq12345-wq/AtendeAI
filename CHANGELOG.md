@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## Em desenvolvimento — Triagem em português brasileiro
+
+- Normaliza acentos e pontuação, reconhece expressões brasileiras e evita coincidências dentro de outras palavras.
+- Prioriza pagamento e cancelamento em mensagens com mais de uma intenção, preservando a revisão humana.
+- Avaliação original: de 16/20 para 20/20 classificações corretas, com 20/20 decisões de revisão corretas e zero falhas de revisão de casos sensíveis. Novos testes cobrem linguagem cotidiana e casos mistos.
+
 ## 0.3.0 — Atendimento inicial combinado
 
 - Adicionado `POST /assist` para combinar triagem por palavras-chave e consulta à FAQ.
