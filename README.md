@@ -2,6 +2,8 @@
 
 Multi-agent customer-service API in Python/FastAPI: message triage, local FAQ search, a 4-agent flow (customer, research, executor, supervisor), deterministic safety rules, human review for sensitive actions (payments, cancellations), and optional LLM drafting with rule-based fallback. Automated tests with Pytest.
 
+Self-directed academic portfolio project — built while studying Systems Analysis and Development at Anhanguera. Tech: Python 3.10+, FastAPI, Pydantic, Pytest.
+
 > 🇧🇷 Versão em português abaixo.
 
 ﻿# AtendeAI — Assistente inteligente de atendimento
