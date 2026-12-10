@@ -6,12 +6,15 @@ from app.assistant import assist_message
 from app.schemas import OrchestrationResponse
 from app.faq import search_faq
 from app.triage import analyze_message
+from app.whatsapp import router as whatsapp_router
 
 app = FastAPI(
     title="AtendeAI",
     description="Assistente de atendimento para classificar solicitações e consultar perguntas frequentes.",
     version="0.5.0",
 )
+
+app.include_router(whatsapp_router)
 
 
 class MessageRequest(BaseModel):

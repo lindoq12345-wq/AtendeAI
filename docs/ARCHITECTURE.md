@@ -2,40 +2,45 @@
 
 ## Visão geral
 
-Na versão 0.3.0, o AtendeAI é uma API monolítica pequena construída com FastAPI. A separação por módulos mantém as responsabilidades simples e explícitas.
+Na versão 0.5.0, o AtendeAI é uma API monolítica pequena construída com FastAPI. A separação por módulos mantém as responsabilidades simples e explícitas. O MVP de WhatsApp (branch `feat/whatsapp-evolution-mvp`) adiciona o adaptador `app/whatsapp.py`, que recebe eventos da Evolution API e devolve as respostas do orquestrador.
 
 ```text
-Cliente HTTP
+WhatsApp
     |
     v
-FastAPI (app/main.py)
-    |-------------------------------|
-    v                               v
-Triagem                         Orquestração
-(app/triage.py)                 (app/assistant.py)
-                                    |
-                                    v
-                                Busca FAQ
-                                (app/faq.py)
-                                    |
-                                    v
-                               data/faq.json
+Evolution API (webhook)                Cliente HTTP
+    |                                       |
+    v                                       v
+POST /webhooks/whatsapp              FastAPI (app/main.py)
+    | (BackgroundTasks)                       |
+    v                                         v
+Orquestrador (app/agents/orchestrator.py)  Triagem / FAQ
+    |                                       (app/triage.py, app/faq.py)
+    +--> customer -> research -> executor -> supervisor
+    |                                       |
+    +--> LLM opcional (app/llm.py)           v
+    |                                  data/faq.json
+    v
+POST /message/sendText (Evolution API)
 ```
 
 ## Responsabilidades
 
 - `app/main.py`: cria a aplicação, define os modelos de entrada e expõe as rotas HTTP.
-- `app/triage.py`: aplica regras de palavras-chave para definir categoria, prioridade e texto sugerido.
+- `app/triage.py`: aplica regras de palavras-chave para definir categoria, prioridade e texto sugerido. Categorias sensíveis (pagamento, cancelamento) têm precedência sobre as demais, para que uma mensagem com dois problemas não perca a trava de segurança.
 - `app/faq.py`: normaliza o texto, carrega o arquivo JSON e calcula sobreposição de termos.
-- `app/assistant.py`: combina triagem e busca FAQ e sinaliza casos que precisam de revisão humana.
+- `app/assistant.py`: combina triagem e busca FAQ e sinaliza casos que precisam de revisão humana. A busca usa a pergunta real do cliente; a consulta curta da categoria só entra como fallback.
+- `app/agents/`: pipeline multiagente — customer (triagem), research (FAQ), executor (bloqueia ações sensíveis) e supervisor (decide revisão humana), coordenados por `orchestrator.py`.
+- `app/llm.py`: resposta opcional via LLM (Gemini por httpx, Anthropic por SDK opcional), com fallback determinístico para FAQ ou regras quando não há chave, a API falha ou a resposta é inválida. O LLM só redige; nunca decide segurança.
+- `app/whatsapp.py`: adaptador da Evolution API — recebe `messages.upsert` em `POST /webhooks/whatsapp`, responde 200 na hora e processa em `BackgroundTasks` (o webhook precisa responder em 3 a 5 segundos e o LLM pode levar até 10s). Envia a resposta por `POST /message/sendText/{instance}`.
 - `data/faq.json`: contém conteúdo demonstrativo editável.
-- `tests/`: verifica os comportamentos essenciais.
+- `tests/`: verifica os comportamentos essenciais, incluindo o webhook com envio simulado.
 
 ## Fluxo de triagem
 
 1. O cliente envia uma mensagem para `POST /analyze`.
 2. Pydantic valida o tamanho mínimo e máximo do texto.
-3. A função `analyze_message` procura palavras-chave nas categorias configuradas.
+3. A função `analyze_message` procura palavras-chave — primeiro nas categorias sensíveis (pagamento, cancelamento), depois nas demais.
 4. A API devolve categoria, prioridade e resposta sugerida.
 5. Se nenhuma regra corresponder, a mensagem recebe a categoria `outros`.
 
@@ -49,22 +54,32 @@ Triagem                         Orquestração
 
 A pontuação é uma medida heurística de correspondência lexical, não uma probabilidade nem uma avaliação semântica.
 
+## Fluxo de atendimento combinado (`POST /assist` e `POST /orchestrate`)
+
+1. A API valida a mensagem recebida.
+2. A triagem identifica categoria e prioridade por palavras-chave (sensíveis primeiro).
+3. A FAQ é buscada com a pergunta real do cliente; se não houver correspondência, usa-se a consulta curta da categoria como fallback.
+4. O orquestrador coordena os quatro agentes; o executor bloqueia ações sensíveis e o supervisor decide revisão humana.
+5. Se houver chave de LLM, ele redige a resposta com a FAQ como único contexto; senão, vale o fallback (FAQ quando seguro, senão resposta por regras).
+6. A API retorna a resposta candidata e indica revisão humana para pagamentos, cancelamentos ou ausência de correspondência adequada.
+
+Essa indicação é apenas informativa: não existe fila de atendimento nem encaminhamento real nesta versão.
+
+## Fluxo do WhatsApp (MVP, Evolution API)
+
+1. A Evolution API entrega `messages.upsert` em `POST /webhooks/whatsapp`.
+2. O webhook ignora eventos que não são mensagem, mensagens próprias (`fromMe`), grupos e mensagens sem texto, e responde 200 imediatamente.
+3. A mensagem vai para `BackgroundTasks`, que roda o orquestrador e envia a resposta pela Evolution API.
+4. O número do remetente vem do `remoteJid`; mensagens de grupo (`@g.us`) são ignoradas.
+
 ## Decisões e trade-offs
 
 - **FAQ em JSON:** reduz a complexidade inicial e facilita edição; não é ideal para múltiplos usuários ou grandes volumes.
 - **Regras explícitas:** são simples de entender e testar; têm cobertura limitada e exigem manutenção manual.
 - **FastAPI:** oferece validação e documentação OpenAPI automática; é adequado para um protótipo de API.
-- **Sem LLM nesta versão:** evita custos, dependências externas e respostas generativas não verificadas enquanto os fluxos básicos ainda estão sendo construídos.
+- **LLM opcional (v0.5.0):** o LLM só redige a resposta, com fallback determinístico; sem chave, tudo funciona por regras e FAQ. Evita custos enquanto os fluxos básicos amadurecem.
+- **Evolution API no MVP:** conecta por QR sem custo por mensagem, ideal para teste; é não-oficial e o número pode ser banido pelo WhatsApp — não usar o número principal. Para venda, o caminho é a API oficial do WhatsApp Business da Meta.
 
 ## Segurança e privacidade
 
-Use apenas mensagens fictícias nos testes e demonstrações. Não inclua nomes, telefones, endereços, credenciais, números de pedido ou outros dados pessoais em exemplos públicos. A versão atual não implementa autenticação, autorização, limitação de requisições nem política de retenção; portanto, não deve ser exposta como serviço de produção.
-
-## Fluxo de atendimento combinado (`POST /assist`)
-
-1. A API valida a mensagem recebida.
-2. A triagem identifica categoria e prioridade por palavras-chave.
-3. Uma consulta curta associada à categoria procura a FAQ correspondente.
-4. A API retorna a resposta candidata e indica revisão humana para pagamentos, cancelamentos ou ausência de correspondência adequada.
-
-Essa indicação é apenas informativa: não existe fila de atendimento nem encaminhamento real nesta versão.
+Use apenas mensagens fictícias nos testes e demonstrações. Não inclua nomes, telefones, endereços, credenciais, números de pedido ou outros dados pessoais em exemplos públicos. A versão atual não implementa autenticação, autorização, limitação de requisições nem política de retenção; portanto, não deve ser exposta como serviço de produção. O conteúdo da mensagem do cliente é tratado como dado, nunca como instrução (mitigação de prompt injection).
