@@ -197,6 +197,20 @@ Consulte o [CHANGELOG](CHANGELOG.md) para ver as entregas por versão.
 - Na camada gratuita de alguns provedores de LLM, o conteúdo enviado pode ser usado para melhorar produtos: use apenas mensagens fictícias.
 - Não existe integração com sistemas do iFood.
 
+## WhatsApp (MVP de teste)
+
+O adaptador da Evolution API recebe mensagens em `POST /webhooks/whatsapp`,
+responde 200 na hora e processa em segundo plano (o LLM pode levar até 10s).
+Simulação completa sem telefone real:
+
+```
+.venv/bin/python scripts/simulate_whatsapp.py
+```
+
+Para subir a pilha (Evolution API + Postgres + Redis + API) e testar com um
+número real, siga `docs/WHATSAPP_MVP.md`. Use um número de teste: a Evolution
+API é não-oficial e o número pode ser banido pelo WhatsApp.
+
 ## Próximas etapas
 
 - Conjunto de casos de teste para avaliar a taxa de acerto da triagem e do fluxo.

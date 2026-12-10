@@ -6,7 +6,9 @@ Esta etapa usa regras determinísticas; não chama um modelo de linguagem.
 from app.faq import search_faq
 from app.triage import analyze_message
 
-# Consultas curtas e controladas ajudam a localizar a FAQ ligada à categoria.
+# Fallback quando a pergunta real do cliente não encontra nada na FAQ: uma
+# consulta curta associada à categoria. A pergunta real sempre é usada
+# primeiro — a consulta fixa nunca a substitui.
 CATEGORY_FAQ_QUERY = {
     "atraso_entrega": "acompanhar pedido",
     "pedido_errado": "pedido veio errado",
@@ -18,12 +20,23 @@ CATEGORY_FAQ_QUERY = {
 CATEGORIES_REQUIRING_HUMAN_REVIEW = {"pagamento", "cancelamento"}
 
 
+def search_faq_for_message(message: str, category: str, limit: int = 1) -> list:
+    """Busca na FAQ com a pergunta real do cliente; usa a consulta da
+    categoria só como fallback quando a pergunta real não encontra nada."""
+    results = search_faq(message, limit=limit)
+    if results:
+        return results
+    fallback = CATEGORY_FAQ_QUERY.get(category)
+    if fallback:
+        return search_faq(fallback, limit=limit)
+    return []
+
+
 def assist_message(message: str) -> dict:
     """Classifica a mensagem, procura uma FAQ relacionada e indica revisão humana."""
     triage = analyze_message(message)
     category = triage["category"]
-    faq_query = CATEGORY_FAQ_QUERY.get(category, message)
-    matches = search_faq(faq_query, limit=1)
+    matches = search_faq_for_message(message, category, limit=1)
     faq_match = matches[0] if matches else None
 
     human_review_required = (

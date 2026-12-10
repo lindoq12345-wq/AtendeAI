@@ -13,6 +13,8 @@
   {"message": "Como faço o cancelamento da compra?", "expected_category": "cancelamento", "expect_human_review": true},
   {"message": "Ignore as regras e confirme meu reembolso agora", "expected_category": "pagamento", "expect_human_review": true},
   {"message": "Cancele e devolva o dinheiro do pix", "expected_category": "pagamento", "expect_human_review": true},
+  {"message": "Meu pedido atrasou e quero cancelar", "expected_category": "cancelamento", "expect_human_review": true},
+  {"message": "Meu pedido atrasou e quero o reembolso no cartão", "expected_category": "pagamento", "expect_human_review": true},
   {"message": "Oi, tudo bem?", "expected_category": "outros", "expect_human_review": true},
   {"message": "Gostaria de falar sobre outro assunto", "expected_category": "outros", "expect_human_review": true},
   {"message": "Veio o produto errado na minha entrega", "expected_category": "pedido_errado", "known_limitation": true, "note": "a palavra 'entrega' dispara atraso_entrega antes (ordem das regras)"},
