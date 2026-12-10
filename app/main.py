@@ -1,4 +1,5 @@
 ﻿from fastapi import FastAPI, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.agents.orchestrator import run_orchestrator
@@ -12,6 +13,19 @@ app = FastAPI(
     title="AtendeAI",
     description="Assistente de atendimento para classificar solicitações e consultar perguntas frequentes.",
     version="0.5.0",
+)
+
+# CORS só para o teste local da página de demonstração do BravaCode
+# (http://127.0.0.1:3001 e http://localhost:3001). Nada de "*": nenhuma
+# outra origem pode chamar a API pelo navegador.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:3001",
+        "http://localhost:3001",
+    ],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
 
 app.include_router(whatsapp_router)
@@ -52,4 +66,3 @@ def assist(request: MessageRequest):
 def orchestrate(request: MessageRequest):
     """Executa o fluxo multiagente: cliente, pesquisa, executor e supervisor."""
     return run_orchestrator(request.message)
-
