@@ -1,4 +1,4 @@
-﻿"""Modelos de resposta da API do AtendeAI (documentam o /orchestrate no Swagger)."""
+"""Modelos de resposta da API do AtendeAI (documentam o /orchestrate no Swagger)."""
 from typing import Literal
 
 from pydantic import BaseModel
@@ -55,3 +55,4 @@ class OrchestrationResponse(BaseModel):
     reply_source: Literal["llm", "faq", "rules"]
     faq_reference: FaqMatch | None
     human_review_required: bool
+    segment: str = "comercio"

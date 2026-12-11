@@ -57,8 +57,12 @@ services:
       EVOLUTION_API_URL: http://evolution-api:8080
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-troque-esta-chave}
       EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-atendeai}
+      ATENDEAI_SEGMENT: ${ATENDEAI_SEGMENT:-comercio}
+      ATENDEAI_BUSINESS_NAME: ${ATENDEAI_BUSINESS_NAME:-Loja Exemplo}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./config:/app/config:ro
     depends_on:
       - evolution-api
 

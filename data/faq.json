@@ -1,26 +1,128 @@
 [
   {
     "question": "Como acompanhar meu pedido?",
-    "answer": "O cliente pode acompanhar o status do pedido na área de pedidos do aplicativo."
+    "answer": "O cliente pode acompanhar o status do pedido na área de pedidos do aplicativo.",
+    "segment": "comercio"
   },
   {
     "question": "Como pedir reembolso?",
-    "answer": "A solicitação deve ser feita pelo canal oficial de suporte, informando o problema e os dados do pedido."
+    "answer": "A solicitação deve ser feita pelo canal oficial de suporte, informando o problema e os dados do pedido.",
+    "segment": "comercio"
   },
   {
     "question": "Como informar que um item veio faltando?",
-    "answer": "O cliente deve registrar o item faltante no suporte do pedido para análise."
+    "answer": "O cliente deve registrar o item faltante no suporte do pedido para análise.",
+    "segment": "comercio"
   },
   {
     "question": "Como informar que o pedido veio errado?",
-    "answer": "Se o pedido chegou diferente do solicitado, registre o problema no canal de suporte do próprio pedido e informe quais itens estão incorretos."
+    "answer": "Se o pedido chegou diferente do solicitado, registre o problema no canal de suporte do próprio pedido e informe quais itens estão incorretos.",
+    "segment": "comercio"
   },
   {
     "question": "Como consultar um problema de pagamento?",
-    "answer": "Para dúvidas sobre cobrança, pagamento ou estorno, confira os detalhes da transação e procure o canal oficial de suporte do serviço. Não compartilhe senhas nem os dados completos do cartão."
+    "answer": "Para dúvidas sobre cobrança, pagamento ou estorno, confira os detalhes da transação e procure o canal oficial de suporte do serviço. Não compartilhe senhas nem os dados completos do cartão.",
+    "segment": "comercio"
   },
   {
     "question": "Como solicitar o cancelamento de um pedido?",
-    "answer": "Consulte as opções e condições de cancelamento exibidas na tela do pedido. Se a opção não estiver disponível ou houver cobrança, procure o suporte oficial. Este protótipo não cancela pedidos."
+    "answer": "Consulte as opções e condições de cancelamento exibidas na tela do pedido. Se a opção não estiver disponível ou houver cobrança, procure o suporte oficial. Este protótipo não cancela pedidos.",
+    "segment": "comercio"
+  },
+  {
+    "segment": "clinica",
+    "example": true,
+    "question": "Como agendar uma consulta?",
+    "answer": "Para agendar, informe a especialidade ou o profissional e o melhor dia e período. A recepção confirma o horário por este mesmo número. (Exemplo — substituir pela regra real da clínica.)"
+  },
+  {
+    "segment": "clinica",
+    "example": true,
+    "question": "Quais convênios são aceitos?",
+    "answer": "Os convênios aceitos ficam cadastrados na recepção; informe o nome do seu plano que confirmamos a cobertura antes da consulta. (Exemplo — cadastrar a lista real de convênios.)"
+  },
+  {
+    "segment": "clinica",
+    "example": true,
+    "question": "Qual o preparo e o jejum do exame?",
+    "answer": "O preparo varia por exame e fica cadastrado na base da clínica. Se você usa medicação contínua, confirme com a equipe antes. (Exemplo — cadastrar o preparo real de cada exame.)"
+  },
+  {
+    "segment": "clinica",
+    "example": true,
+    "question": "Como remarcar ou confirmar minha consulta?",
+    "answer": "Informe seu nome e o dia da consulta que registramos a remarcação ou confirmação para a recepção validar. (Exemplo — substituir pela regra real da clínica.)"
+  },
+  {
+    "segment": "laboratorio",
+    "example": true,
+    "question": "Como agendar coleta de exame?",
+    "answer": "Informe quais exames são e o melhor dia e período, inclusive coleta domiciliar se houver. A equipe confirma o agendamento. (Exemplo — substituir pela regra real do laboratório.)"
+  },
+  {
+    "segment": "laboratorio",
+    "example": true,
+    "question": "Qual o preparo e o jejum do exame?",
+    "answer": "Preparo e jejum variam por exame e ficam cadastrados na base do laboratório. Se você usa medicação contínua, confirme com a equipe antes da coleta. (Exemplo — cadastrar o preparo real de cada exame.)"
+  },
+  {
+    "segment": "laboratorio",
+    "example": true,
+    "question": "Quais convênios são aceitos?",
+    "answer": "Os convênios aceitos ficam cadastrados na recepção; informe o nome do seu plano que confirmamos a cobertura antes da coleta. (Exemplo — cadastrar a lista real de convênios.)"
+  },
+  {
+    "segment": "provedor",
+    "example": true,
+    "question": "Estou sem conexão, o que faço?",
+    "answer": "Confira se o roteador está ligado e se algum cabo soltou. Persistindo, registramos seu chamado e a equipe técnica assume com protocolo. (Exemplo — substituir pelo roteiro real do provedor.)"
+  },
+  {
+    "segment": "provedor",
+    "example": true,
+    "question": "Minha internet está lenta, como resolver?",
+    "answer": "Teste perto do roteador e reinicie o equipamento uma vez. Se continuar lenta, registramos o chamado para a equipe técnica verificar o sinal. (Exemplo — substituir pelo roteiro real do provedor.)"
+  },
+  {
+    "segment": "provedor",
+    "example": true,
+    "question": "Como trocar a senha do Wi-Fi?",
+    "answer": "A troca de nome e senha do Wi-Fi é feita com a orientação da equipe, sem você enviar sua senha atual nem código de confirmação. (Exemplo — substituir pelo procedimento real do provedor.)"
+  },
+  {
+    "segment": "provedor",
+    "example": true,
+    "question": "Como pedir a segunda via da fatura?",
+    "answer": "A segunda via sai pelos canais oficiais do provedor. Confira o beneficiário antes de pagar e nunca pague boleto de número desconhecido. (Exemplo — indicar o canal oficial real.)"
+  },
+  {
+    "segment": "imobiliaria",
+    "example": true,
+    "question": "Como agendar visita a um imóvel?",
+    "answer": "Informe o código ou endereço do anúncio e o melhor dia e período. O corretor confirma o agendamento da visita. (Exemplo — substituir pela regra real da imobiliária.)"
+  },
+  {
+    "segment": "imobiliaria",
+    "example": true,
+    "question": "Como pedir a segunda via do boleto do aluguel?",
+    "answer": "A segunda via sai pelos canais oficiais da imobiliária. Confira o beneficiário antes de pagar: boleto de número desconhecido pode ser golpe. (Exemplo — indicar o canal oficial real.)"
+  },
+  {
+    "segment": "imobiliaria",
+    "example": true,
+    "question": "Quais documentos preciso para alugar um imóvel?",
+    "answer": "A lista de documentos e as formas de garantia (fiador, seguro fiança ou caução) ficam cadastradas na imobiliária e a equipe confirma conforme o imóvel. Envie documentos só por este canal oficial. (Exemplo — cadastrar a lista real.)"
+  },
+  {
+    "segment": "imobiliaria",
+    "example": true,
+    "question": "Vocês fazem financiamento de imóvel?",
+    "answer": "Posso passar as condições gerais cadastradas; simulação, análise de crédito e proposta são confirmados pela equipe, caso a caso. (Exemplo — substituir pelas condições reais.)"
+  },
+  {
+    "segment": "imobiliaria",
+    "example": true,
+    "question": "Como negociar o aluguel atrasado?",
+    "answer": "Negociação de aluguel é feita pela nossa equipe de cobrança, com os valores conferidos no seu contrato. Registramos seu pedido e a equipe retorna em horário comercial. (Exemplo — substituir pela política real de negociação.)"
   }
 ]

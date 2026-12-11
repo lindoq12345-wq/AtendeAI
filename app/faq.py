@@ -25,8 +25,12 @@ def load_faq() -> list[dict]:
         return json.load(file)
 
 
-def search_faq(query: str, limit: int = 3) -> list[dict]:
-    """Retorna as perguntas com maior sobreposição de termos com a busca."""
+def search_faq(query: str, limit: int = 3, segment: str | None = None) -> list[dict]:
+    """Retorna as perguntas com maior sobreposição de termos com a busca.
+
+    Com `segment`, só entram itens daquele segmento (ou "geral"); item sem
+    campo segment é tratado como comércio (base histórica).
+    """
     query_terms = {
         term for term in normalize(query).split()
         if len(term) > 1 and term not in STOPWORDS
@@ -36,6 +40,8 @@ def search_faq(query: str, limit: int = 3) -> list[dict]:
 
     results = []
     for item in load_faq():
+        if segment and item.get("segment", "comercio") not in (segment, "geral"):
+            continue
         content_terms = set(normalize(item["question"] + " " + item["answer"]).split())
         matched_terms = sorted(query_terms & content_terms)
         if matched_terms:

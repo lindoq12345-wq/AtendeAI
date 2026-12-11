@@ -105,3 +105,49 @@ exata enviada, a hora e o que aparece no log — e não venda ainda.
 - **FAQ real da empresa** no lugar do `data/faq.json` de demonstração.
 - **API oficial da Meta** no lugar da Evolution antes de atender clientes
   de verdade (sem risco de banimento do número).
+
+## Fase 0 — recepção por segmento (v0.6.0)
+
+O robô se apresenta na primeira conversa do dia (boas-vindas, escopo,
+limites e aviso anti-golpe), o transbordo humano responde com expectativa
+de fila e número de protocolo, fora do horário da equipe a resposta avisa o
+horário de retorno, e foto/documento/áudio sem texto recebe confirmação com
+protocolo em vez de silêncio. O estado de primeira conversa e o sequencial
+de protocolo vivem em memória (reiniciar a API zera os dois).
+
+### Configurar um cliente novo (sem editar código)
+
+Edite `config/cliente.json` (modelo em `config/cliente.exemplo.json`):
+
+```json
+{
+  "business_name": "Clínica Exemplo",
+  "segment": "clinica",
+  "welcome_enabled": true,
+  "business_hours": {
+    "days": [0, 1, 2, 3, 4],
+    "start": "08:00",
+    "end": "18:00",
+    "label": "de segunda a sexta, das 8h às 18h"
+  },
+  "texts": {}
+}
+```
+
+- `segment`: `clinica`, `laboratorio`, `provedor`, `comercio` ou
+  `imobiliaria`. Cada segmento tem categorias, assuntos sensíveis (que vão
+  para humano), textos e FAQ próprios — clínica não segue a regra da
+  imobiliária. Na imobiliária, por exemplo, proposta/negociação e cobrança
+  de aluguel sempre vão para corretor/equipe, e o anti-golpe é sobre boleto
+  falso; na clínica, sintoma/urgência e resultado de exame vão para a equipe.
+- `business_hours.days`: segunda=0 ... domingo=6; `label` é o texto que o
+  cliente lê na mensagem de fora de horário e no transbordo.
+- `texts`: textos próprios opcionais (`welcome`, `handoff`, `off_hours`,
+  `media_ack`) com os campos `{business_name}`, `{hours_label}`,
+  `{protocol}` e `{category_label}`. Vazio = texto-modelo do segmento.
+- Em Docker, `ATENDEAI_SEGMENT` e `ATENDEAI_BUSINESS_NAME` no `.env` têm
+  precedência sobre o arquivo; a pasta `config/` é montada no container.
+- A FAQ de cada segmento fica em `data/faq.json` (campo `segment`); os itens
+  marcados `"example": true` são fictícios e devem ser substituídos pela
+  base real do cliente antes de vender.
+- Confira a configuração ativa em `GET /config` e `GET /webhooks/whatsapp`.

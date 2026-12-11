@@ -1,10 +1,13 @@
-﻿SENSITIVE_CATEGORIES = {"pagamento", "cancelamento"}
+from app.segments import get_segment
+
+SENSITIVE_CATEGORIES = set(get_segment("comercio")["sensitive_categories"])
 
 
-def run_executor_agent(category: str) -> dict:
-    """Controla ações que podem exigir execução."""
+def run_executor_agent(category: str, segment: str | None = None) -> dict:
+    """Controla ações que podem exigir execução, pelas regras do segmento."""
+    sensitive = set(get_segment(segment)["sensitive_categories"])
 
-    if category in SENSITIVE_CATEGORIES:
+    if category in sensitive:
         return {
             "agent": "executor",
             "authorized": False,
