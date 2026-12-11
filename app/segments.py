@@ -142,7 +142,7 @@ SEGMENTS = {
             "pagamento": {"label": "pagamento", "keywords": ["pagamento", "pix", "cartão", "cartao", "estorno", "reembolso", "comprovante"], "priority": "media", "reply": "Entendi sua dúvida sobre pagamento. Vou direcionar para a equipe conferir os dados e orientar os próximos passos."},
             "cancelamento": {"label": "cancelamento", "keywords": ["cancelar", "cancelamento", "rescindir", "rescisão", "rescisao", "entregar o imóvel", "entregar o imovel"], "priority": "media", "reply": "Posso ajudar com sua solicitação. Rescisão e entrega de imóvel têm condições do contrato que a equipe confirma antes de qualquer ação — já registrei seu pedido."},
         },
-        "sensitive_categories": ("negociacao_proposta", "cobranca_aluguel", "pagamento", "cancelamento"),
+        "sensitive_categories": ("cobranca_aluguel", "negociacao_proposta", "pagamento", "cancelamento"),
         "welcome": (
             "Olá! Atendimento da {business_name}. 🏠\n\n"
             "Por aqui eu ajudo na hora com: agendar visita a imóvel, segunda via de boleto, documentos para alugar ou comprar, e dúvidas sobre financiamento.\n\n"
