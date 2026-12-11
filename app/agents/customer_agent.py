@@ -1,9 +1,9 @@
-﻿from app.triage import analyze_message
+from app.triage import analyze_message
 
 
-def run_customer_agent(message: str) -> dict:
+def run_customer_agent(message: str, segment: str | None = None) -> dict:
     """Analisa a mensagem e prepara uma resposta inicial ao cliente."""
-    result = analyze_message(message)
+    result = analyze_message(message, segment=segment)
 
     return {
         "agent": "customer",

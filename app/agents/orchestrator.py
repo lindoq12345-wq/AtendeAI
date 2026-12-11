@@ -1,22 +1,26 @@
-﻿from app.agents.customer_agent import run_customer_agent
+from app.agents.customer_agent import run_customer_agent
 from app.agents.executor_agent import run_executor_agent
 from app.agents.research_agent import run_research_agent
 from app.agents.supervisor_agent import run_supervisor_agent
 from app.llm import generate_reply
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
-def run_orchestrator(message: str) -> dict:
-    """Coordena os agentes do AtendeAI."""
+def run_orchestrator(message: str, segment: str | None = None) -> dict:
+    """Coordena os agentes do AtendeAI, com as regras do segmento."""
+    from app.client_config import load_client_config
+    from app.segments import segment_name
 
-    customer = run_customer_agent(message)
-    research = run_research_agent(message, customer["category"])
-    executor = run_executor_agent(customer["category"])
+    segment = segment_name(segment or load_client_config()["segment"])
+    customer = run_customer_agent(message, segment=segment)
+    research = run_research_agent(message, customer["category"], segment=segment)
+    executor = run_executor_agent(customer["category"], segment=segment)
     supervisor = run_supervisor_agent(
         research=research,
         executor=executor,
         category=customer["category"],
+        segment=segment,
     )
 
     faq_match = research["results"][0] if research["results"] else None
@@ -50,4 +54,5 @@ def run_orchestrator(message: str) -> dict:
         "reply_source": source,
         "faq_reference": faq_match,
         "human_review_required": requires_human,
+        "segment": segment,
     }

@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 0.6.0 — Fase 0: recepção por segmento
+- Boas-vindas com escopo, limites e aviso anti-golpe na primeira conversa do dia.
+- Transbordo humano com expectativa de fila e número de protocolo; fora de horário avisa o retorno.
+- Mídia sem texto (foto/documento/áudio) recebe confirmação com protocolo em vez de silêncio.
+- Configuração por cliente em `config/cliente.json` (nome, segmento, horários, textos).
+- Segmentos com regras próprias: clínica, laboratório, provedor, comércio e imobiliária
+  (categorias, sensíveis, textos e FAQ de exemplo por segmento).
+
 ## 0.3.0 — Atendimento inicial combinado
 
 - Adicionado `POST /assist` para combinar triagem por palavras-chave e consulta à FAQ.
