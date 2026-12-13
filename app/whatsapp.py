@@ -33,7 +33,7 @@ from fastapi import APIRouter, BackgroundTasks, Request
 
 from app.agents.orchestrator import run_orchestrator
 from app.client_config import is_business_hours, load_client_config, render_text
-from app.handover import get_store, reset_store_cache
+from app.handover import get_store, mask_number, reset_store_cache
 from app.segments import get_segment
 
 logger = logging.getLogger("atendeai.whatsapp")
@@ -115,15 +115,21 @@ def send_whatsapp_message(number: str, text: str) -> bool:
         timeout=15.0,
     )
     response.raise_for_status()
-    logger.info("Resposta enviada para %s via Evolution (%s)", number, response.status_code)
+    logger.info("Resposta enviada para %s via Evolution (%s)", mask_number(number), response.status_code)
     return True
 
 
-def compose_reply(number: str, text: str, now: datetime | None = None, config: dict | None = None) -> str:
+def compose_reply(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> str:
     """Monta a resposta final: boas-vindas (1ª conversa) + resposta do
-    orquestrador ou transbordo com protocolo + aviso de fora de horário."""
+    orquestrador ou transbordo com protocolo + aviso de fora de horário.
+
+    ``message_id`` é o id da mensagem na Evolution: se o webhook chegar
+    duplicado, o ticket não é criado duas vezes (o segundo envio devolve
+    o ticket original, com o mesmo protocolo).
+    """
     now = now or datetime.now()
     config = config or load_client_config()
+    client_id = config.get("client_id", "default")
     result = run_orchestrator(text, segment=config["segment"])
     category = result["agents"]["customer"]["category"]
     category_label = get_segment(config["segment"])["categories"].get(category, {}).get("label", "atendimento")
@@ -131,21 +137,38 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
     protocol = ""
     if result["human_review_required"]:
         store = get_store()
-        protocol = store.next_protocol(now)
-        store.create_ticket(
-            customer_number=number,
-            category=category,
-            message=text,
-            suggested_reply=result["suggested_reply"],
-            protocol=protocol,
-            now=now,
-        )
-        logger.info(
-            "Mensagem de %s exige revisão humana (categoria %s, protocolo %s); "
-            "ticket criado na fila de transbordo.",
-            number, category, protocol,
-        )
-        reply = render_text(config, "handoff", protocol=protocol, category_label=category_label)
+        try:
+            ticket = store.create_ticket(
+                customer_number=number,
+                category=category,
+                message=text,
+                suggested_reply=result["suggested_reply"],
+                review_reason=result.get("review_reason") or "",
+                message_id=message_id,
+                client_id=client_id,
+                now=now,
+            )
+            protocol = ticket["protocol"]
+        except Exception:  # noqa: BLE001 - banco fora não pode calar o atendimento
+            logger.exception("Falha ao persistir ticket de transbordo (protocolo não gerado)")
+            protocol = ""
+        if protocol:
+            logger.info(
+                "Mensagem de %s exige revisão humana (categoria %s, protocolo %s); "
+                "ticket criado na fila de transbordo.",
+                mask_number(number), category, protocol,
+            )
+            reply = render_text(config, "handoff", protocol=protocol, category_label=category_label)
+        else:
+            # Sem protocolo persistido, nunca dizer que está "na fila":
+            # a equipe é avisada pelo log e o cliente recebe a orientação
+            # do orquestrador, sem número de protocolo inventado.
+            reply = (
+                result["suggested_reply"]
+                + "\n\nNão consegui registrar seu pedido na fila agora — "
+                "nossa equipe já foi avisada pelo sistema. Se preferir, "
+                "envie sua mensagem novamente em alguns minutos."
+            )
         # A resposta do orquestrador pode trazer orientação importante
         # (ex.: urgência na clínica: procurar pronto atendimento/192).
         guidance = result["suggested_reply"]
@@ -163,49 +186,67 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
         is_first_contact(number, now)
 
     store = get_store()
-    store.record_message(customer_number=number, direction="in", text=text,
-                         category=category, protocol=protocol, now=now)
-    store.record_message(customer_number=number, direction="out", text=reply,
-                         category=category, protocol=protocol, now=now)
+    try:
+        store.record_message(customer_number=number, direction="in", text=text,
+                             category=category, protocol=protocol, client_id=client_id, now=now)
+        store.record_message(customer_number=number, direction="out", text=reply,
+                             category=category, protocol=protocol, client_id=client_id, now=now)
+    except Exception:  # noqa: BLE001 - histórico é registro, não pode travar a resposta
+        logger.exception("Falha ao registrar histórico da conversa (resposta já montada)")
     return reply
 
 
-def process_incoming_message(number: str, text: str, now: datetime | None = None, config: dict | None = None) -> None:
+def process_incoming_message(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> None:
     """Compõe e envia a resposta. Executa em BackgroundTasks, fora do ciclo
     de resposta do webhook."""
-    reply = compose_reply(number, text, now=now, config=config)
+    reply = compose_reply(number, text, now=now, config=config, message_id=message_id)
     try:
         send_whatsapp_message(number, reply)
     except Exception:  # noqa: BLE001 - o webhook já respondeu; só registra
-        logger.exception("Falha ao enviar resposta para %s via Evolution", number)
+        logger.exception("Falha ao enviar resposta para %s via Evolution", mask_number(number))
 
 
-def process_incoming_media(number: str, now: datetime | None = None, config: dict | None = None) -> None:
-    """Mídia sem texto: confirma o recebimento com protocolo (nada de silêncio)."""
+def process_incoming_media(number: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> None:
+    """Mídia sem texto: confirma o recebimento com protocolo (nada de silêncio).
+
+    Gera ticket na categoria ``midia`` — sem ele, o protocolo ficaria
+    órfão (número dado ao cliente sem nada na fila para a equipe ver).
+    """
     now = now or datetime.now()
     config = config or load_client_config()
+    client_id = config.get("client_id", "default")
     store = get_store()
-    protocol = store.next_protocol(now)
-    store.create_ticket(
-        customer_number=number,
-        category="atendimento",
-        message="[mídia recebida sem texto]",
-        protocol=protocol,
-        now=now,
+    try:
+        ticket = store.create_ticket(
+            customer_number=number,
+            category="midia",
+            message="[mídia recebida sem texto]",
+            review_reason="Mídia recebida sem texto; um humano precisa abrir o anexo.",
+            message_id=message_id,
+            client_id=client_id,
+            now=now,
+        )
+        protocol = ticket["protocol"]
+    except Exception:  # noqa: BLE001 - banco fora não pode calar o atendimento
+        logger.exception("Falha ao persistir ticket de mídia (protocolo não gerado)")
+        protocol = ""
+    reply = render_text(config, "media_ack", protocol=protocol) if protocol else (
+        "Recebi sua mídia. Não consegui registrar na fila agora — "
+        "nossa equipe já foi avisada pelo sistema."
     )
-    reply = render_text(config, "media_ack", protocol=protocol)
     if config.get("welcome_enabled", True) and is_first_contact(number, now):
         reply = f"{render_text(config, 'welcome')}\n\n{reply}"
     else:
         is_first_contact(number, now)
     store.record_message(customer_number=number, direction="in",
-                         text="[mídia recebida sem texto]", protocol=protocol, now=now)
+                         text="[mídia recebida sem texto]", category="midia",
+                         protocol=protocol, client_id=client_id, now=now)
     store.record_message(customer_number=number, direction="out", text=reply,
-                         protocol=protocol, now=now)
+                         category="midia", protocol=protocol, client_id=client_id, now=now)
     try:
         send_whatsapp_message(number, reply)
     except Exception:  # noqa: BLE001
-        logger.exception("Falha ao enviar confirmação de mídia para %s via Evolution", number)
+        logger.exception("Falha ao enviar confirmação de mídia para %s via Evolution", mask_number(number))
 
 
 @router.post("/webhooks/whatsapp")
@@ -230,11 +271,14 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
         return {"status": "ignored", "reason": "no_text"}
 
     text = extract_message_text(data)
+    # Id da mensagem na Evolution (key.id): é ele que impede ticket
+    # duplicado quando a Evolution reenvia o mesmo webhook.
+    message_id = key.get("id") if isinstance(key.get("id"), str) else None
     if text:
-        background_tasks.add_task(process_incoming_message, number, text)
+        background_tasks.add_task(process_incoming_message, number, text, message_id=message_id)
         return {"status": "received"}
     if has_media(data):
-        background_tasks.add_task(process_incoming_media, number)
+        background_tasks.add_task(process_incoming_media, number, message_id=message_id)
         return {"status": "received", "media": True}
     return {"status": "ignored", "reason": "no_text"}
 

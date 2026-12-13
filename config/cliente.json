@@ -1,4 +1,5 @@
 {
+  "client_id": "loja-exemplo",
   "business_name": "Loja Exemplo",
   "segment": "comercio",
   "welcome_enabled": true,

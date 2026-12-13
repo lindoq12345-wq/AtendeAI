@@ -38,6 +38,7 @@ class SupervisorResult(BaseModel):
     approved: bool
     requires_human: bool
     decision: str
+    review_reason: str | None = None
 
 
 class AgentsResult(BaseModel):
@@ -55,4 +56,5 @@ class OrchestrationResponse(BaseModel):
     reply_source: Literal["llm", "faq", "rules"]
     faq_reference: FaqMatch | None
     human_review_required: bool
+    review_reason: str | None = None
     segment: str = "comercio"

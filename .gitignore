@@ -11,8 +11,12 @@ htmlcov/
 venv/
 env/
 
-# Banco local da fila de transbordo (SQLite; cada implantação tem o seu)
+# Banco local da fila de transbordo (SQLite; cada implantação tem o seu).
+# Nenhum banco com dado de cliente vai para o Git — nem o de teste.
 data/atendeai.db
+*.db
+*.db-wal
+*.db-shm
 
 # Segredos e configurações locais
 .env

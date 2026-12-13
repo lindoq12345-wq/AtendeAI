@@ -4,8 +4,22 @@
 - Tickets de transbordo persistidos em SQLite (`data/atendeai.db`, zero custo):
   protocolo sequencial por dia que sobrevive a reinícios e nunca repete.
 - Histórico de mensagens por número (entrada do cliente e resposta enviada).
-- Novos endpoints: `GET /handover` (fila, com filtro `?status=`) e
-  `GET /handover/{protocolo}` (ticket + histórico do cliente).
+- Novos endpoints: `GET /handover` (fila, com filtro `?status=` e paginação)
+  e `GET /handover/{protocolo}` (ticket + histórico do cliente).
+- Fila protegida por chave de admin (`X-API-Key`, em `ATENDEAI_ADMIN_API_KEY`):
+  sem chave, responde 401. Na listagem o número vem mascarado
+  (`55629****1234`); o completo só aparece no detalhe do ticket.
+- `client_id` desde o dia 1 (um por implantação): a fila de um cliente
+  nunca mistura os dados de outro.
+- Idempotência por id da mensagem da Evolution: webhook duplicado não
+  cria ticket duplicado nem queima número de protocolo.
+- Mídia sem texto gera ticket na categoria `midia`, com motivo; o motivo
+  da revisão (`review_reason`) vem do orquestrador, nunca inventado.
+- Transições de status validadas (não volta para trás) e falha do banco
+  não cala o atendimento (responde sem protocolo inventado).
+- Protocolo: mantém o formato `AAAAMMDD-NNNN` (o que o cliente já recebe
+  por WhatsApp); a garantia de nunca repetir é transacional, igual à de
+  um sequencial global — divergência documentada em `app/handover.py`.
 - Próximo passo: trocar esta camada por Postgres na hospedagem, sem mudar a API.
 
 ## 0.6.0 — Fase 0: recepção por segmento

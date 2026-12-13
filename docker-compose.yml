@@ -59,6 +59,10 @@ services:
       EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-atendeai}
       ATENDEAI_SEGMENT: ${ATENDEAI_SEGMENT:-comercio}
       ATENDEAI_BUSINESS_NAME: ${ATENDEAI_BUSINESS_NAME:-Loja Exemplo}
+      ATENDEAI_CLIENT_ID: ${ATENDEAI_CLIENT_ID:-loja-exemplo}
+      # Chave da fila (GET /handover). Sem ela no .env, a fila responde
+      # 401 — é fechada por padrão, nunca aberta por esquecimento.
+      ATENDEAI_ADMIN_API_KEY: <redacted>
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:

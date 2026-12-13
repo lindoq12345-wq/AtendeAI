@@ -102,9 +102,11 @@ exata enviada, a hora e o que aparece no log — e não venda ainda.
 - **Persistência e fila de transbordo humano (resolvido na v0.7.0):**
   tickets em SQLite (`data/atendeai.db`, `ATENDEAI_DB_PATH` para mudar o
   caminho), protocolo sequencial que sobrevive a reinícios, histórico por
-  número e endpoints `GET /handover` e `GET /handover/{protocolo}`. Falta
-  só a notificação à equipe quando um ticket novo chega (hoje a equipe
-  precisa consultar a fila).
+  número e endpoints `GET /handover` e `GET /handover/{protocolo}` — ambos
+  com chave de admin (`X-API-Key`, `ATENDEAI_ADMIN_API_KEY`; sem ela, 401),
+  número mascarado na listagem, `client_id` por implantação e idempotência
+  por id da mensagem. Falta só a notificação à equipe quando um ticket novo
+  chega (hoje a equipe precisa consultar a fila).
 - **FAQ real da empresa** no lugar do `data/faq.json` de demonstração.
 - **API oficial da Meta** no lugar da Evolution antes de atender clientes
   de verdade (sem risco de banimento do número).

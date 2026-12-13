@@ -7,11 +7,32 @@ ticket, sem histórico e sem painel. Este módulo troca isso por SQLite:
 
 - ``tickets``: um ticket por transbordo, com protocolo sequencial por dia
   (``AAAAMMDD-NNNN``), número do cliente, categoria, mensagem original,
-  resposta sugerida e status (``pendente`` / ``em_atendimento`` /
-  ``resolvido``). O sequencial vive numa tabela de contadores, então
-  sobrevive a reinícios e nunca repete um protocolo do mesmo dia.
+  resposta sugerida, motivo da revisão (``review_reason``, vindo do
+  orquestrador — nunca inventado aqui) e status (``pendente`` /
+  ``em_atendimento`` / ``resolvido``). O sequencial vive numa tabela de
+  contadores, então sobrevive a reinícios e nunca repete um protocolo do
+  mesmo dia.
 - ``messages``: histórico de mensagens por número (entrada do cliente e
   resposta enviada), para a equipe ver o contexto do ticket.
+- ``client_id`` desde o dia 1 em tickets e mensagens: sem ele, o segundo
+  cliente misturaria os dados do primeiro (incidente de LGPD). Vem de
+  ``ATENDEAI_CLIENT_ID`` ou de ``config/cliente.json``; padrão ``default``.
+- Idempotência por ``message_id`` da Evolution: webhook duplicado não
+  cria ticket duplicado — o segundo envio devolve o ticket original.
+
+Protocolo — divergência documentada com o checklist do time: o time
+decidiu protocolo global via ``AUTOINCREMENT``; esta PR mantém o formato
+``AAAAMMDD-NNNN`` (o protocolo que o cliente recebe por WhatsApp já era
+neste formato na v0.6.0 e mudar o formato agora quebraria a mensagem de
+transbordo). A garantia que importa — nunca repetir — é a mesma: o
+contador é incrementado dentro de uma transação, então dois transbordos
+simultâneos nunca recebem o mesmo protocolo, e ele continua de onde
+parou depois de um reinício.
+
+Privacidade (LGPD): a listagem da fila (``GET /handover``) NUNCA expõe
+o número completo — só a versão mascarada (``55629****1234``). O número
+completo aparece só no detalhe de um ticket, que também exige a chave
+de admin (``X-API-Key``). Logs nunca imprimem o número completo.
 
 O caminho do banco vem de ``ATENDEAI_DB_PATH`` (padrão
 ``data/atendeai.db`` na raiz do repo). A migração para Postgres, quando
@@ -28,6 +49,17 @@ DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "atendeai.db
 
 STATUSES = ("pendente", "em_atendimento", "resolvido")
 
+# Transições válidas de status. Resolver direto da fila é permitido
+# (o atendente pode resolver sem assumir antes); voltar para trás, não.
+ALLOWED_TRANSITIONS = {
+    "pendente": {"pendente", "em_atendimento", "resolvido"},
+    "em_atendimento": {"em_atendimento", "resolvido"},
+    "resolvido": {"resolvido"},
+}
+
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 100
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS counters (
     name TEXT PRIMARY KEY,
@@ -35,10 +67,13 @@ CREATE TABLE IF NOT EXISTS counters (
 );
 CREATE TABLE IF NOT EXISTS tickets (
     protocol TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL DEFAULT 'default',
     customer_number TEXT NOT NULL,
     category TEXT NOT NULL,
     message TEXT NOT NULL,
     suggested_reply TEXT NOT NULL DEFAULT '',
+    review_reason TEXT NOT NULL DEFAULT '',
+    message_id TEXT,
     status TEXT NOT NULL DEFAULT 'pendente',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -46,6 +81,7 @@ CREATE TABLE IF NOT EXISTS tickets (
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id TEXT NOT NULL DEFAULT 'default',
     customer_number TEXT NOT NULL,
     direction TEXT NOT NULL,
     text TEXT NOT NULL,
@@ -53,13 +89,49 @@ CREATE TABLE IF NOT EXISTS messages (
     protocol TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets (status, created_at);
-CREATE INDEX IF NOT EXISTS idx_messages_number ON messages (customer_number, created_at);
 """
+
+# Índices. Criados DEPOIS da migração: bancos antigos ainda não têm as
+# colunas client_id/message_id e o CREATE INDEX falharia antes delas.
+_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_tickets_client ON tickets (client_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_number ON messages (customer_number, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_message_id ON tickets (message_id) WHERE message_id IS NOT NULL;
+"""
+
+# Colunas acrescentadas depois da v0.7.0 (bancos criados pela PR #6 não
+# as têm; o CREATE TABLE IF NOT EXISTS não as criaria). Migração leve:
+# acrescenta só o que falta, sem tocar nos dados.
+_MIGRATIONS = [
+    ("tickets", "client_id", "TEXT NOT NULL DEFAULT 'default'"),
+    ("tickets", "review_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("tickets", "message_id", "TEXT"),
+    ("messages", "client_id", "TEXT NOT NULL DEFAULT 'default'"),
+]
 
 
 def _utcnow_iso(now: datetime | None = None) -> str:
     return (now or datetime.now()).isoformat(timespec="seconds")
+
+
+def mask_number(number: str) -> str:
+    """Mascara um número de telefone para exibição na fila.
+
+    ``5562981036811`` -> ``55629****6811`` (5 primeiros + últimos 4).
+    Números curtos demais para mascarar com segurança viram só asteriscos.
+    """
+    digits = "".join(ch for ch in str(number) if ch.isdigit())
+    if len(digits) <= 8:
+        return "*" * len(digits) if digits else "****"
+    return f"{digits[:5]}****{digits[-4:]}"
+
+
+def public_ticket(ticket: dict) -> dict:
+    """Cópia do ticket para a listagem: número mascarado, resto igual."""
+    masked = dict(ticket)
+    masked["customer_number"] = mask_number(ticket["customer_number"])
+    return masked
 
 
 class HandoverStore:
@@ -73,11 +145,21 @@ class HandoverStore:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
+        # WAL + espera: dois webhooks simultâneos não se atropelam e o
+        # banco não trava o atendimento quando há escrita concorrente.
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            for table, column, definition in _MIGRATIONS:
+                cols = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+                if column not in cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            # Índices por último: o de message_id precisa da coluna migrada.
+            conn.executescript(_INDEXES)
 
     def next_protocol(self, now: datetime | None = None) -> str:
         """Próximo protocolo do dia, sequencial e persistido.
@@ -98,6 +180,17 @@ class HandoverStore:
             )
         return f"{now:%Y%m%d}-{value:04d}"
 
+    def find_ticket_by_message_id(self, message_id: str, client_id: str = "default") -> dict | None:
+        """Ticket já criado para este id de mensagem (idempotência)."""
+        if not message_id:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE message_id = ? AND client_id = ?",
+                (message_id, client_id),
+            ).fetchone()
+        return dict(row) if row else None
+
     def create_ticket(
         self,
         *,
@@ -105,17 +198,31 @@ class HandoverStore:
         category: str,
         message: str,
         suggested_reply: str = "",
+        review_reason: str = "",
+        message_id: str | None = None,
+        client_id: str = "default",
         protocol: str | None = None,
         now: datetime | None = None,
     ) -> dict:
+        """Cria o ticket — ou devolve o existente se o message_id repetiu.
+
+        Webhook duplicado da Evolution não cria ticket duplicado nem
+        queima número de protocolo: a checagem acontece antes de gerar
+        um protocolo novo.
+        """
+        if message_id:
+            existing = self.find_ticket_by_message_id(message_id, client_id)
+            if existing is not None:
+                return existing
         protocol = protocol or self.next_protocol(now)
         stamp = _utcnow_iso(now)
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO tickets (protocol, customer_number, category, message,"
-                " suggested_reply, status, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?)",
-                (protocol, customer_number, category, message, suggested_reply, stamp, stamp),
+                "INSERT INTO tickets (protocol, client_id, customer_number, category, message,"
+                " suggested_reply, review_reason, message_id, status, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pendente', ?, ?)",
+                (protocol, client_id, customer_number, category, message,
+                 suggested_reply, review_reason, message_id, stamp, stamp),
             )
         return self.get_ticket(protocol)
 
@@ -124,31 +231,58 @@ class HandoverStore:
             row = conn.execute("SELECT * FROM tickets WHERE protocol = ?", (protocol,)).fetchone()
         return dict(row) if row else None
 
-    def list_tickets(self, status: str | None = None) -> list[dict]:
+    def list_tickets(
+        self,
+        status: str | None = None,
+        client_id: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+        offset: int = 0,
+    ) -> tuple[list[dict], int]:
+        """Lista tickets com paginação. Devolve (itens, total).
+
+        ``limit`` é travado entre 1 e 100; ``total`` é o total sem
+        paginação, para o painel saber quantas páginas existem.
+        """
         if status is not None and status not in STATUSES:
             raise ValueError(f"status inválido: {status!r} (esperado um de {STATUSES})")
+        limit = max(1, min(int(limit), MAX_LIMIT))
+        offset = max(0, int(offset))
+        where = []
+        params: list = []
+        if status is not None:
+            where.append("status = ?")
+            params.append(status)
+        if client_id is not None:
+            where.append("client_id = ?")
+            params.append(client_id)
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
         with self._connect() as conn:
-            if status is None:
-                rows = conn.execute("SELECT * FROM tickets ORDER BY created_at").fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM tickets WHERE status = ? ORDER BY created_at", (status,)
-                ).fetchall()
-        return [dict(row) for row in rows]
+            total = conn.execute(f"SELECT COUNT(*) FROM tickets {clause}", params).fetchone()[0]
+            rows = conn.execute(
+                f"SELECT * FROM tickets {clause} ORDER BY created_at LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+        return [dict(row) for row in rows], total
 
     def update_status(self, protocol: str, status: str, now: datetime | None = None) -> dict | None:
+        """Muda o status, validando a transição (não volta para trás)."""
         if status not in STATUSES:
             raise ValueError(f"status inválido: {status!r} (esperado um de {STATUSES})")
+        current = self.get_ticket(protocol)
+        if current is None:
+            return None
+        if status not in ALLOWED_TRANSITIONS[current["status"]]:
+            raise ValueError(
+                f"transição inválida: {current['status']!r} -> {status!r}"
+            )
         stamp = _utcnow_iso(now)
-        resolved_at = stamp if status == "resolvido" else None
+        resolved_at = stamp if status == "resolvido" else current["resolved_at"]
         with self._connect() as conn:
-            cur = conn.execute(
+            conn.execute(
                 "UPDATE tickets SET status = ?, updated_at = ?, resolved_at = ?"
                 " WHERE protocol = ?",
                 (status, stamp, resolved_at, protocol),
             )
-            if cur.rowcount == 0:
-                return None
         return self.get_ticket(protocol)
 
     def record_message(
@@ -159,25 +293,33 @@ class HandoverStore:
         text: str,
         category: str = "",
         protocol: str = "",
+        client_id: str = "default",
         now: datetime | None = None,
     ) -> int:
         if direction not in ("in", "out"):
             raise ValueError(f"direction inválida: {direction!r} (esperado 'in' ou 'out')")
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO messages (customer_number, direction, text, category,"
-                " protocol, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (customer_number, direction, text, category, protocol, _utcnow_iso(now)),
+                "INSERT INTO messages (client_id, customer_number, direction, text, category,"
+                " protocol, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (client_id, customer_number, direction, text, category, protocol, _utcnow_iso(now)),
             )
         return cur.lastrowid
 
-    def list_messages(self, customer_number: str, limit: int = 50) -> list[dict]:
+    def list_messages(self, customer_number: str, client_id: str | None = None, limit: int = 50) -> list[dict]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM messages WHERE customer_number = ?"
-                " ORDER BY created_at LIMIT ?",
-                (customer_number, limit),
-            ).fetchall()
+            if client_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM messages WHERE customer_number = ?"
+                    " ORDER BY created_at LIMIT ?",
+                    (customer_number, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM messages WHERE customer_number = ? AND client_id = ?"
+                    " ORDER BY created_at LIMIT ?",
+                    (customer_number, client_id, limit),
+                ).fetchall()
         return [dict(row) for row in rows]
 
 

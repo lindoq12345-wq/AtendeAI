@@ -165,6 +165,8 @@ AtendeAI/
 │   ├── faq.py             # carregamento e busca na FAQ
 │   ├── triage.py          # classificação por palavras-chave
 │   ├── assistant.py       # triagem + FAQ + revisão humana (/assist)
+│   ├── handover.py        # fila de transbordo em SQLite (tickets, protocolo, máscara)
+│   ├── whatsapp.py        # webhook da Evolution API (WhatsApp)
 │   ├── llm.py             # resposta via LLM (Gemini/Anthropic) com fallback
 │   ├── schemas.py         # modelos de resposta do /orchestrate
 │   └── agents/
@@ -193,7 +195,9 @@ Consulte o [CHANGELOG](CHANGELOG.md) para ver as entregas por versão.
 - A busca da FAQ usa sobreposição de termos; ainda não é busca semântica nem RAG.
 - O LLM apenas redige a resposta com base na FAQ; ele não classifica, não decide revisão humana e não executa ações. A qualidade do texto depende do modelo configurado.
 - As ações são simuladas: o executor não faz transações nem cancelamentos.
-- Não há autenticação, banco de dados, monitoramento, integração externa ou tratamento de dados reais.
+- A fila de transbordo (`GET /handover`) exige chave de admin; sem ela,
+  responde 401. O resto da API não tem autenticação — é protótipo local.
+- Não há monitoramento nem integração externa além da Evolution (teste).
 - Na camada gratuita de alguns provedores de LLM, o conteúdo enviado pode ser usado para melhorar produtos: use apenas mensagens fictícias.
 - Não existe integração com sistemas do iFood.
 
@@ -211,11 +215,27 @@ Para subir a pilha (Evolution API + Postgres + Redis + API) e testar com um
 número real, siga `docs/WHATSAPP_MVP.md`. Use um número de teste: a Evolution
 API é não-oficial e o número pode ser banido pelo WhatsApp.
 
+## Fila de transbordo (GET /handover)
+
+Os transbordos ficam salvos em SQLite (`data/atendeai.db`) e a equipe
+consulta a fila — com paginação (`?limit=50&offset=0`, teto 100) e filtro
+por status (`?status=pendente`). A fila exige a chave de admin:
+
+```
+curl -H "X-API-Key: <ATENDEAI_ADMIN_API_KEY>" http://localhost:8000/handover
+```
+
+Sem a chave, responde 401 — e sem chave configurada no servidor, nem a
+certa abre. Na listagem o número vem mascarado (`55629****1234`); o
+completo só aparece no detalhe (`GET /handover/{protocolo}`). A chave
+vive só no `.env` (veja `.env.example`): nunca versione, nunca cole no
+chat. Retenção sugerida: 90 dias (ainda sem purga automática).
+
 ## Próximas etapas
 
 - Conjunto de casos de teste para avaliar a taxa de acerto da triagem e do fluxo.
 - Busca semântica e RAG com fontes rastreáveis.
-- Persistência, autenticação e deploy público para demonstração.
+- Deploy público para demonstração (a persistência e a autenticação da fila já existem).
 
 ## Contexto acadêmico e profissional
 

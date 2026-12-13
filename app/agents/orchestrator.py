@@ -54,5 +54,6 @@ def run_orchestrator(message: str, segment: str | None = None) -> dict:
         "reply_source": source,
         "faq_reference": faq_match,
         "human_review_required": requires_human,
+        "review_reason": supervisor["review_reason"],
         "segment": segment,
     }
