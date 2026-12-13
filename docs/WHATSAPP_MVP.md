@@ -99,9 +99,12 @@ exata enviada, a hora e o que aparece no log — e não venda ainda.
 - **URL pública com HTTPS** para o webhook, se a Evolution e a API não
   estiverem na mesma máquina (ngrok/Cloudflare Tunnel para teste; domínio
   próprio com Caddy/Nginx para produção).
-- **Persistência e fila de transbordo humano:** hoje `human_review_required`
-  é só uma flag no JSON e no log — não há ticket, notificação nem histórico
-  por número.
+- **Persistência e fila de transbordo humano (resolvido na v0.7.0):**
+  tickets em SQLite (`data/atendeai.db`, `ATENDEAI_DB_PATH` para mudar o
+  caminho), protocolo sequencial que sobrevive a reinícios, histórico por
+  número e endpoints `GET /handover` e `GET /handover/{protocolo}`. Falta
+  só a notificação à equipe quando um ticket novo chega (hoje a equipe
+  precisa consultar a fila).
 - **FAQ real da empresa** no lugar do `data/faq.json` de demonstração.
 - **API oficial da Meta** no lugar da Evolution antes de atender clientes
   de verdade (sem risco de banimento do número).
@@ -112,8 +115,9 @@ O robô se apresenta na primeira conversa do dia (boas-vindas, escopo,
 limites e aviso anti-golpe), o transbordo humano responde com expectativa
 de fila e número de protocolo, fora do horário da equipe a resposta avisa o
 horário de retorno, e foto/documento/áudio sem texto recebe confirmação com
-protocolo em vez de silêncio. O estado de primeira conversa e o sequencial
-de protocolo vivem em memória (reiniciar a API zera os dois).
+protocolo em vez de silêncio. A primeira conversa do dia vive em memória;
+desde a v0.7.0 o sequencial de protocolo, os tickets e o histórico vivem
+em SQLite e sobrevivem a reinícios.
 
 ### Configurar um cliente novo (sem editar código)
 

@@ -1,19 +1,20 @@
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.agents.orchestrator import run_orchestrator
 from app.assistant import assist_message
-from app.schemas import OrchestrationResponse
-from app.faq import search_faq
-from app.triage import analyze_message
 from app.client_config import load_client_config
+from app.faq import search_faq
+from app.handover import STATUSES, get_store
+from app.schemas import OrchestrationResponse
+from app.triage import analyze_message
 from app.whatsapp import router as whatsapp_router
 
 app = FastAPI(
     title="AtendeAI",
     description="Assistente de atendimento para classificar solicitações e consultar perguntas frequentes.",
-    version="0.6.0",
+    version="0.7.0",
 )
 
 # CORS só para o teste local da página de demonstração do BravaCode
@@ -41,7 +42,7 @@ class MessageRequest(BaseModel):
 def home():
     return {
         "project": "AtendeAI",
-        "version": "0.6.0",
+        "version": "0.7.0",
         "message": "API de atendimento está funcionando.",
     }
 
@@ -79,3 +80,26 @@ def assist(request: MessageRequest):
 def orchestrate(request: MessageRequest):
     """Executa o fluxo multiagente: cliente, pesquisa, executor e supervisor."""
     return run_orchestrator(request.message, segment=request.segment)
+
+
+@app.get("/handover")
+def handover_list(status: str | None = Query(default=None, description="Filtra por status: pendente, em_atendimento ou resolvido")):
+    """Fila de transbordo humano (persistida em SQLite).
+
+    Sem filtro, lista todos os tickets; com `?status=pendente`, só os
+    aguardando atendente. É a fila que o painel da equipe consome.
+    """
+    if status is not None and status not in STATUSES:
+        raise HTTPException(status_code=400, detail=f"status inválido: {status!r} (esperado um de {STATUSES})")
+    tickets = get_store().list_tickets(status)
+    return {"count": len(tickets), "tickets": tickets}
+
+
+@app.get("/handover/{protocol}")
+def handover_detail(protocol: str):
+    """Um ticket e o histórico de mensagens do cliente."""
+    store = get_store()
+    ticket = store.get_ticket(protocol)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail=f"ticket não encontrado: {protocol}")
+    return {"ticket": ticket, "messages": store.list_messages(ticket["customer_number"])}

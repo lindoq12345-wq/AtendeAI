@@ -12,8 +12,9 @@ resposta avisa o horário de retorno; mídia sem texto (foto/documento/áudio)
 recebe confirmação em vez de silêncio. Textos e regras vêm da configuração
 do cliente (config/cliente.json) e do segmento (app/segments.py).
 
-O estado de primeira conversa e o sequencial de protocolo vivem em memória
-(Fase 1 troca por persistência/histórico).
+A primeira conversa do dia vive em memória (janela de 24h); o sequencial
+de protocolo e a fila de transbordo vivem em SQLite (app/handover.py) e
+sobrevivem a reinícios.
 
 Configuração por variáveis de ambiente (veja .env.example):
   EVOLUTION_API_URL   base da Evolution API (ex.: http://localhost:8080)
@@ -23,7 +24,6 @@ Configuração por variáveis de ambiente (veja .env.example):
 Este módulo NÃO toca em número de telefone real nem lê QR code: a criação
 da instância e a leitura do QR são passos do dono do número (docs/WHATSAPP_MVP.md).
 """
-import itertools
 import logging
 import os
 from datetime import datetime, timedelta
@@ -33,6 +33,7 @@ from fastapi import APIRouter, BackgroundTasks, Request
 
 from app.agents.orchestrator import run_orchestrator
 from app.client_config import is_business_hours, load_client_config, render_text
+from app.handover import get_store, reset_store_cache
 from app.segments import get_segment
 
 logger = logging.getLogger("atendeai.whatsapp")
@@ -43,23 +44,27 @@ EVOLUTION_INSTANCE = os.getenv("EVOLUTION_INSTANCE", "atendeai")
 
 router = APIRouter()
 
-# Estado em memória (Fase 0): último contato por número e sequencial do dia.
+# Estado em memória: último contato por número (janela de boas-vindas de
+# 24h). O sequencial de protocolo vive no SQLite (app/handover.py) e não
+# zera ao reiniciar a API.
 _last_seen: dict[str, datetime] = {}
-_protocol_counter = itertools.count(1)
 WELCOME_WINDOW = timedelta(hours=24)
 MEDIA_KEYS = ("imageMessage", "documentMessage", "audioMessage", "videoMessage")
 
 
 def reset_state() -> None:
-    """Limpa o estado em memória (testes e reinício controlado)."""
-    global _protocol_counter
+    """Limpa o estado em memória (testes e reinício controlado).
+
+    Não apaga o banco: o protocolo e a fila são persistentes por desenho.
+    Os testes apontam ATENDEAI_DB_PATH para um arquivo temporário.
+    """
     _last_seen.clear()
-    _protocol_counter = itertools.count(1)
+    reset_store_cache()
 
 
 def next_protocol(now: datetime | None = None) -> str:
-    now = now or datetime.now()
-    return f"{now:%Y%m%d}-{next(_protocol_counter):04d}"
+    """Próximo protocolo do dia, sequencial e persistido (SQLite)."""
+    return get_store().next_protocol(now)
 
 
 def is_first_contact(number: str, now: datetime | None = None) -> bool:
@@ -123,11 +128,21 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
     category = result["agents"]["customer"]["category"]
     category_label = get_segment(config["segment"])["categories"].get(category, {}).get("label", "atendimento")
 
+    protocol = ""
     if result["human_review_required"]:
-        protocol = next_protocol(now)
+        store = get_store()
+        protocol = store.next_protocol(now)
+        store.create_ticket(
+            customer_number=number,
+            category=category,
+            message=text,
+            suggested_reply=result["suggested_reply"],
+            protocol=protocol,
+            now=now,
+        )
         logger.info(
             "Mensagem de %s exige revisão humana (categoria %s, protocolo %s); "
-            "a resposta automática avisa o encaminhamento.",
+            "ticket criado na fila de transbordo.",
             number, category, protocol,
         )
         reply = render_text(config, "handoff", protocol=protocol, category_label=category_label)
@@ -146,6 +161,12 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
         reply = f"{render_text(config, 'welcome')}\n\n{reply}"
     else:
         is_first_contact(number, now)
+
+    store = get_store()
+    store.record_message(customer_number=number, direction="in", text=text,
+                         category=category, protocol=protocol, now=now)
+    store.record_message(customer_number=number, direction="out", text=reply,
+                         category=category, protocol=protocol, now=now)
     return reply
 
 
@@ -163,12 +184,24 @@ def process_incoming_media(number: str, now: datetime | None = None, config: dic
     """Mídia sem texto: confirma o recebimento com protocolo (nada de silêncio)."""
     now = now or datetime.now()
     config = config or load_client_config()
-    protocol = next_protocol(now)
+    store = get_store()
+    protocol = store.next_protocol(now)
+    store.create_ticket(
+        customer_number=number,
+        category="atendimento",
+        message="[mídia recebida sem texto]",
+        protocol=protocol,
+        now=now,
+    )
     reply = render_text(config, "media_ack", protocol=protocol)
     if config.get("welcome_enabled", True) and is_first_contact(number, now):
         reply = f"{render_text(config, 'welcome')}\n\n{reply}"
     else:
         is_first_contact(number, now)
+    store.record_message(customer_number=number, direction="in",
+                         text="[mídia recebida sem texto]", protocol=protocol, now=now)
+    store.record_message(customer_number=number, direction="out", text=reply,
+                         protocol=protocol, now=now)
     try:
         send_whatsapp_message(number, reply)
     except Exception:  # noqa: BLE001

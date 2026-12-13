@@ -63,6 +63,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:
       - ./config:/app/config:ro
+      # Banco SQLite da fila de transbordo: persiste entre reinícios do container.
+      - ./data:/app/data
     depends_on:
       - evolution-api
 

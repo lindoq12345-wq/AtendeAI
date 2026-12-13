@@ -11,6 +11,9 @@ htmlcov/
 venv/
 env/
 
+# Banco local da fila de transbordo (SQLite; cada implantação tem o seu)
+data/atendeai.db
+
 # Segredos e configurações locais
 .env
 .env.*

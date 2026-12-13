@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 0.7.0 — Persistência e fila de transbordo (SQLite)
+- Tickets de transbordo persistidos em SQLite (`data/atendeai.db`, zero custo):
+  protocolo sequencial por dia que sobrevive a reinícios e nunca repete.
+- Histórico de mensagens por número (entrada do cliente e resposta enviada).
+- Novos endpoints: `GET /handover` (fila, com filtro `?status=`) e
+  `GET /handover/{protocolo}` (ticket + histórico do cliente).
+- Próximo passo: trocar esta camada por Postgres na hospedagem, sem mudar a API.
+
 ## 0.6.0 — Fase 0: recepção por segmento
 - Boas-vindas com escopo, limites e aviso anti-golpe na primeira conversa do dia.
 - Transbordo humano com expectativa de fila e número de protocolo; fora de horário avisa o retorno.
