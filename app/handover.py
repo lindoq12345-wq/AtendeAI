@@ -30,9 +30,18 @@ simultâneos nunca recebem o mesmo protocolo, e ele continua de onde
 parou depois de um reinício.
 
 Privacidade (LGPD): a listagem da fila (``GET /handover``) NUNCA expõe
-o número completo — só a versão mascarada (``55629****1234``). O número
-completo aparece só no detalhe de um ticket, que também exige a chave
-de admin (``X-API-Key``). Logs nunca imprimem o número completo.
+o número completo — só a versão mascarada (``55629****1234``) — nem o
+nome completo do cliente, que só aparece no detalhe de um ticket, que
+também exige a chave de admin (``X-API-Key``). Logs nunca imprimem o
+número completo.
+
+Identificação do cliente (regra do call center, 14/12/2026): o ticket
+guarda o nome completo em ``customer_name``. Sem nome, a identificação
+está pendente (``identification_status``) e a resposta do fluxo sensível
+pede o nome; quando o cliente responde com o nome, ele é registrado no
+ticket pendente daquele número (``set_customer_name``). Não existe
+cadastro de clientes: a validação do número contra o cadastro fica para
+o humano (passo futuro, com o CRM).
 
 O caminho do banco vem de ``ATENDEAI_DB_PATH`` (padrão
 ``data/atendeai.db`` na raiz do repo). A migração para Postgres, quando
@@ -69,6 +78,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     protocol TEXT PRIMARY KEY,
     client_id TEXT NOT NULL DEFAULT 'default',
     customer_number TEXT NOT NULL,
+    customer_name TEXT,
     category TEXT NOT NULL,
     message TEXT NOT NULL,
     suggested_reply TEXT NOT NULL DEFAULT '',
@@ -107,6 +117,7 @@ _MIGRATIONS = [
     ("tickets", "client_id", "TEXT NOT NULL DEFAULT 'default'"),
     ("tickets", "review_reason", "TEXT NOT NULL DEFAULT ''"),
     ("tickets", "message_id", "TEXT"),
+    ("tickets", "customer_name", "TEXT"),
     ("messages", "client_id", "TEXT NOT NULL DEFAULT 'default'"),
 ]
 
@@ -128,10 +139,22 @@ def mask_number(number: str) -> str:
 
 
 def public_ticket(ticket: dict) -> dict:
-    """Cópia do ticket para a listagem: número mascarado, resto igual."""
+    """Cópia do ticket para a listagem: número mascarado, resto igual.
+
+    O nome completo é dado pessoal: nunca aparece na listagem — só no
+    detalhe do ticket, que exige a chave de admin (``X-API-Key``).
+    """
     masked = dict(ticket)
     masked["customer_number"] = mask_number(ticket["customer_number"])
+    masked.pop("customer_name", None)
     return masked
+
+
+def identification_status(ticket: dict | None) -> str:
+    """'pendente' enquanto o nome completo não foi informado; 'registrada' depois."""
+    if not ticket:
+        return "pendente"
+    return "registrada" if (ticket.get("customer_name") or "").strip() else "pendente"
 
 
 class HandoverStore:
@@ -201,6 +224,7 @@ class HandoverStore:
         review_reason: str = "",
         message_id: str | None = None,
         client_id: str = "default",
+        customer_name: str | None = None,
         protocol: str | None = None,
         now: datetime | None = None,
     ) -> dict:
@@ -208,7 +232,8 @@ class HandoverStore:
 
         Webhook duplicado da Evolution não cria ticket duplicado nem
         queima número de protocolo: a checagem acontece antes de gerar
-        um protocolo novo.
+        um protocolo novo. Sem ``customer_name``, o ticket nasce com a
+        identificação pendente (o nome chega na mensagem seguinte).
         """
         if message_id:
             existing = self.find_ticket_by_message_id(message_id, client_id)
@@ -218,11 +243,61 @@ class HandoverStore:
         stamp = _utcnow_iso(now)
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO tickets (protocol, client_id, customer_number, category, message,"
+                "INSERT INTO tickets (protocol, client_id, customer_number, customer_name, category, message,"
                 " suggested_reply, review_reason, message_id, status, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pendente', ?, ?)",
-                (protocol, client_id, customer_number, category, message,
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pendente', ?, ?)",
+                (protocol, client_id, customer_number, customer_name, category, message,
                  suggested_reply, review_reason, message_id, stamp, stamp),
+            )
+        return self.get_ticket(protocol)
+
+    def find_open_ticket_without_name(self, customer_number: str, client_id: str = "default") -> dict | None:
+        """Ticket aberto deste número ainda sem nome (identificação pendente).
+
+        É nele que o nome é registrado quando o cliente responde com o
+        nome completo — o bot não tem memória de conversa, então o
+        número é a chave que liga a resposta ao ticket.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE customer_number = ? AND client_id = ?"
+                " AND status IN ('pendente', 'em_atendimento')"
+                " AND (customer_name IS NULL OR customer_name = '')"
+                " ORDER BY created_at DESC, protocol DESC LIMIT 1",
+                (customer_number, client_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def latest_customer_name(self, customer_number: str, client_id: str = "default") -> str | None:
+        """Nome já registrado num ticket aberto deste número (ou None).
+
+        Um ticket novo do mesmo número herda o nome: o cliente não é
+        perguntado duas vezes no mesmo atendimento.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT customer_name FROM tickets WHERE customer_number = ? AND client_id = ?"
+                " AND status IN ('pendente', 'em_atendimento')"
+                " AND customer_name IS NOT NULL AND customer_name != ''"
+                " ORDER BY created_at DESC, protocol DESC LIMIT 1",
+                (customer_number, client_id),
+            ).fetchone()
+        return row["customer_name"] if row else None
+
+    def set_customer_name(self, protocol: str, name: str, now: datetime | None = None) -> dict | None:
+        """Registra o nome completo no ticket. Rejeita o que não é nome."""
+        from app.identification import extract_name
+
+        clean = extract_name(name)
+        if clean is None:
+            raise ValueError(f"nome inválido para identificação: {name!r}")
+        if self.get_ticket(protocol) is None:
+            return None
+        stamp = _utcnow_iso(now)
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tickets SET customer_name = ?, updated_at = ? WHERE protocol = ?",
+                (clean, stamp, protocol),
             )
         return self.get_ticket(protocol)
 

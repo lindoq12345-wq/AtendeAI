@@ -34,7 +34,9 @@ from fastapi import APIRouter, BackgroundTasks, Request
 from app.agents.orchestrator import run_orchestrator
 from app.client_config import is_business_hours, load_client_config, render_text
 from app.handover import get_store, mask_number, reset_store_cache
-from app.segments import get_segment
+from app.identification import IDENTIFICATION_REQUEST, extract_name
+from app.segments import get_segment, requires_identification
+from app.triage import analyze_message
 
 logger = logging.getLogger("atendeai.whatsapp")
 
@@ -119,6 +121,27 @@ def send_whatsapp_message(number: str, text: str) -> bool:
     return True
 
 
+def _finish_reply(store, number: str, text: str, reply: str, *, category: str, protocol: str, client_id: str, now: datetime, config: dict) -> str:
+    """Fecha a resposta: aviso de fora de horário, boas-vindas (1ª
+    conversa do dia) e registro no histórico. Devolve a resposta final."""
+    if not is_business_hours(config, now):
+        reply = f"{reply}\n\n{render_text(config, 'off_hours')}"
+
+    if config.get("welcome_enabled", True) and is_first_contact(number, now):
+        reply = f"{render_text(config, 'welcome')}\n\n{reply}"
+    else:
+        is_first_contact(number, now)
+
+    try:
+        store.record_message(customer_number=number, direction="in", text=text,
+                             category=category, protocol=protocol, client_id=client_id, now=now)
+        store.record_message(customer_number=number, direction="out", text=reply,
+                             category=category, protocol=protocol, client_id=client_id, now=now)
+    except Exception:  # noqa: BLE001 - histórico é registro, não pode travar a resposta
+        logger.exception("Falha ao registrar histórico da conversa (resposta já montada)")
+    return reply
+
+
 def compose_reply(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> str:
     """Monta a resposta final: boas-vindas (1ª conversa) + resposta do
     orquestrador ou transbordo com protocolo + aviso de fora de horário.
@@ -126,17 +149,53 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
     ``message_id`` é o id da mensagem na Evolution: se o webhook chegar
     duplicado, o ticket não é criado duas vezes (o segundo envio devolve
     o ticket original, com o mesmo protocolo).
+
+    Identificação do cliente (regra do call center, 14/12): o bot é sem
+    memória — cada mensagem é classificada isoladamente. O ciclo é: o
+    fluxo sensível pede o nome completo na resposta e o ticket nasce com
+    a identificação pendente; quando o cliente responde com o nome, ele
+    é registrado no ticket pendente daquele número (o bot já tem o
+    número — esse é o telefone cadastrado). O bot nunca pede CPF no chat.
     """
     now = now or datetime.now()
     config = config or load_client_config()
     client_id = config.get("client_id", "default")
+    segment = config["segment"]
+    store = get_store()
+
+    # O nome chega numa mensagem isolada, depois do pedido: se parece um
+    # nome completo e não é um pedido conhecido, registra no ticket
+    # pendente deste número (ou só anota na conversa, se não há ticket).
+    name = extract_name(text)
+    if name is not None and analyze_message(text, segment=segment)["category"] == "outros":
+        first_name = name.split()[0]
+        pending = store.find_open_ticket_without_name(number, client_id)
+        if pending is not None:
+            store.set_customer_name(pending["protocol"], name, now=now)
+            reply = (
+                f"Obrigado, {first_name}! Registrei seu nome completo no seu "
+                f"atendimento (protocolo {pending['protocol']}). Nossa equipe já tem "
+                "seus dados para retornar por este mesmo número."
+            )
+            return _finish_reply(store, number, text, reply, category=pending["category"],
+                                 protocol=pending["protocol"], client_id=client_id, now=now, config=config)
+        if store.latest_customer_name(number, client_id) is not None:
+            reply = f"Obrigado, {first_name}! Seu nome já está registrado no seu atendimento."
+        else:
+            # Sem ticket aberto (ex.: 2ª via e Wi-Fi respondem pela FAQ,
+            # sem ticket): o nome fica no histórico da conversa. Não há
+            # cadastro de clientes — o próximo ticket ainda vai pedir o
+            # nome; persistir o nome por número é passo futuro, com o CRM.
+            reply = f"Obrigado, {first_name}! Anotei seu nome aqui na conversa."
+        return _finish_reply(store, number, text, reply, category="outros",
+                             protocol="", client_id=client_id, now=now, config=config)
+
     result = run_orchestrator(text, segment=config["segment"])
     category = result["agents"]["customer"]["category"]
     category_label = get_segment(config["segment"])["categories"].get(category, {}).get("label", "atendimento")
 
     protocol = ""
     if result["human_review_required"]:
-        store = get_store()
         try:
             ticket = store.create_ticket(
                 customer_number=number,
@@ -146,6 +205,9 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
                 review_reason=result.get("review_reason") or "",
                 message_id=message_id,
                 client_id=client_id,
+                # Nome já registrado num ticket aberto deste número: o
+                # ticket novo herda — o cliente não é perguntado de novo.
+                customer_name=store.latest_customer_name(number, client_id),
                 now=now,
             )
             protocol = ticket["protocol"]
@@ -177,23 +239,15 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
     else:
         reply = result["suggested_reply"]
 
-    if not is_business_hours(config, now):
-        reply = f"{reply}\n\n{render_text(config, 'off_hours')}"
+    # Fluxos que pedem identificação (provedor: negociação, contestação,
+    # 2ª via, troca de senha do Wi-Fi): a resposta pede o nome completo.
+    # Se o nome já está registrado num ticket aberto deste número, não
+    # pergunta de novo.
+    if requires_identification(segment, category) and store.latest_customer_name(number, client_id) is None:
+        reply = f"{reply}\n\n{IDENTIFICATION_REQUEST}"
 
-    if config.get("welcome_enabled", True) and is_first_contact(number, now):
-        reply = f"{render_text(config, 'welcome')}\n\n{reply}"
-    else:
-        is_first_contact(number, now)
-
-    store = get_store()
-    try:
-        store.record_message(customer_number=number, direction="in", text=text,
-                             category=category, protocol=protocol, client_id=client_id, now=now)
-        store.record_message(customer_number=number, direction="out", text=reply,
-                             category=category, protocol=protocol, client_id=client_id, now=now)
-    except Exception:  # noqa: BLE001 - histórico é registro, não pode travar a resposta
-        logger.exception("Falha ao registrar histórico da conversa (resposta já montada)")
-    return reply
+    return _finish_reply(store, number, text, reply, category=category,
+                         protocol=protocol, client_id=client_id, now=now, config=config)
 
 
 def process_incoming_message(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> None:

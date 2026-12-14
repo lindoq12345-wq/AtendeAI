@@ -31,7 +31,7 @@ def require_admin_key(x_api_key: str | None = Header(default=None, alias="X-API-
 app = FastAPI(
     title="AtendeAI",
     description="Assistente de atendimento para classificar solicitações e consultar perguntas frequentes.",
-    version="0.7.0",
+    version="0.9.0",
 )
 
 # CORS só para o teste local da página de demonstração do BravaCode
@@ -59,7 +59,7 @@ class MessageRequest(BaseModel):
 def home():
     return {
         "project": "AtendeAI",
-        "version": "0.7.0",
+        "version": "0.9.0",
         "message": "API de atendimento está funcionando.",
     }
 

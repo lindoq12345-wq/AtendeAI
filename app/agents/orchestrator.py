@@ -4,7 +4,7 @@ from app.agents.research_agent import run_research_agent
 from app.agents.supervisor_agent import run_supervisor_agent
 from app.llm import generate_reply
 
-VERSION = "0.7.0"
+VERSION = "0.9.0"
 
 
 def run_orchestrator(message: str, segment: str | None = None) -> dict:
