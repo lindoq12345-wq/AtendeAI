@@ -73,27 +73,38 @@
   },
   {
     "segment": "provedor",
-    "example": true,
-    "question": "Estou sem conexão, o que faço?",
-    "answer": "Confira se o roteador está ligado e se algum cabo soltou. Persistindo, registramos seu chamado e a equipe técnica assume com protocolo. (Exemplo — substituir pelo roteiro real do provedor.)"
-  },
-  {
-    "segment": "provedor",
-    "example": true,
-    "question": "Minha internet está lenta, como resolver?",
-    "answer": "Teste perto do roteador e reinicie o equipamento uma vez. Se continuar lenta, registramos o chamado para a equipe técnica verificar o sinal. (Exemplo — substituir pelo roteiro real do provedor.)"
-  },
-  {
-    "segment": "provedor",
-    "example": true,
-    "question": "Como trocar a senha do Wi-Fi?",
-    "answer": "A troca de nome e senha do Wi-Fi é feita com a orientação da equipe, sem você enviar sua senha atual nem código de confirmação. (Exemplo — substituir pelo procedimento real do provedor.)"
-  },
-  {
-    "segment": "provedor",
-    "example": true,
     "question": "Como pedir a segunda via da fatura?",
-    "answer": "A segunda via sai pelos canais oficiais do provedor. Confira o beneficiário antes de pagar e nunca pague boleto de número desconhecido. (Exemplo — indicar o canal oficial real.)"
+    "answer": "Você pode pegar a segunda via da fatura no aplicativo, no site ou pelo link oficial. Confira o beneficiário antes de pagar e nunca pague boleto recebido de número desconhecido. Se não conseguir pelos canais, me avise que registro o pedido para a equipe enviar."
+  },
+  {
+    "segment": "provedor",
+    "question": "Como negociar a fatura, pedir desconto ou parcelar?",
+    "answer": "Posso registrar seu pedido de negociação. A gente tem condições padrão, mas os valores são definidos pela nossa equipe — não informo valores por aqui. Se quiser parcelar ou pedir desconto, um atendente vai negociar com você."
+  },
+  {
+    "segment": "provedor",
+    "question": "A luz LOS está vermelha, o que fazer?",
+    "answer": "Primeiro confira se o cabo de fibra (o fininho) está conectado no modem e na ONT e se não está dobrado, amassado ou solto. Não olhe direto para a ponta da fibra. Depois reinicie o modem: tire-o da tomada por 30 segundos e ligue de novo, aguardando 2 a 3 minutos. Se a luz LOS continuar vermelha e a internet não voltar, registre seu chamado que nossa equipe confere na central antes de agendar a visita — pode ser uma falha na região, e nesse caso avisamos você sem agendar visita."
+  },
+  {
+    "segment": "provedor",
+    "question": "Como reiniciar o modem (reboot)?",
+    "answer": "Se a internet caiu, reinicia o modem assim: tire-o da tomada por 30 segundos e ligue de novo. Aguarde 2 a 3 minutos até as luzes estabilizarem. A ONT é um aparelho separado do roteador — reinicie o modem, não a ONT. Nunca aperte o botão reset: ele apaga a configuração. Se a internet não voltar, confira os cabos e a luz LOS."
+  },
+  {
+    "segment": "provedor",
+    "question": "Como trocar a senha do Wi-Fi?",
+    "answer": "Você pode trocar a senha do Wi-Fi no aplicativo ou na página do roteador. Nunca me envie sua senha atual nem a senha nova — a senha só você digita no lugar certo. Se preferir, eu registro o pedido e um atendente troca com a sua aprovação."
+  },
+  {
+    "segment": "provedor",
+    "question": "Como configurar o APN do celular?",
+    "answer": "A configuração de APN chega por SMS automático do provedor: abra a mensagem e aplique a configuração, depois reinicie o celular. Se o celular não tem internet e o SMS não chegou, confira se o chip tem sinal. Se o SMS não chegar, me avise que registro o pedido para o atendente enviar de novo."
+  },
+  {
+    "segment": "provedor",
+    "question": "Como contestar uma cobrança errada na fatura?",
+    "answer": "Para contestar essa cobrança, me diga: qual fatura, qual valor e o que está errado. Se tiver a foto da fatura, pode enviar — mas não precisa dela para registrar. Já registrei sua contestação e um atendente vai analisar; não prometo estorno nem ajuste, quem decide é a equipe."
   },
   {
     "segment": "imobiliaria",

@@ -6,6 +6,7 @@ código. Variáveis de ambiente têm precedência para uso em Docker:
   ATENDEAI_CLIENT_CONFIG  caminho do arquivo de configuração
   ATENDEAI_SEGMENT        clinica | laboratorio | provedor | comercio | imobiliaria
   ATENDEAI_BUSINESS_NAME  nome do negócio exibido nas mensagens
+  ATENDEAI_CLIENT_ID      identificador do cliente (fila multi-cliente; padrão: "default")
 """
 import json
 import os
@@ -17,6 +18,7 @@ from app.segments import DEFAULT_SEGMENT, get_segment, segment_name
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "cliente.json"
 
 DEFAULT_CONFIG = {
+    "client_id": "default",
     "business_name": "Loja Exemplo",
     "segment": DEFAULT_SEGMENT,
     "welcome_enabled": True,
@@ -45,7 +47,7 @@ def load_client_config(path: str | Path | None = None) -> dict:
     except (OSError, ValueError):
         data = {}
     if isinstance(data, dict):
-        for key in ("business_name", "segment", "welcome_enabled"):
+        for key in ("client_id", "business_name", "segment", "welcome_enabled"):
             if key in data:
                 config[key] = data[key]
         if isinstance(data.get("business_hours"), dict):
@@ -57,6 +59,10 @@ def load_client_config(path: str | Path | None = None) -> dict:
         config["segment"] = os.environ["ATENDEAI_SEGMENT"]
     if os.getenv("ATENDEAI_BUSINESS_NAME"):
         config["business_name"] = os.environ["ATENDEAI_BUSINESS_NAME"]
+    if os.getenv("ATENDEAI_CLIENT_ID"):
+        config["client_id"] = os.environ["ATENDEAI_CLIENT_ID"]
+    if not str(config.get("client_id") or "").strip():
+        config["client_id"] = DEFAULT_CONFIG["client_id"]
 
     config["segment"] = segment_name(config.get("segment"))
     if not str(config.get("business_name") or "").strip():

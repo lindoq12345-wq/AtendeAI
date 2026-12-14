@@ -9,10 +9,16 @@ def sem_chaves_de_llm(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def estado_whatsapp_limpo():
-    """Primeira conversa/protocolo em memória não vazam entre testes."""
-    import app.whatsapp as whatsapp
+def estado_whatsapp_limpo(tmp_path, monkeypatch):
+    """Primeira conversa/protocolo não vazam entre testes.
 
+    Cada teste usa um banco SQLite temporário, então tickets e histórico
+    de um teste nunca aparecem no seguinte — e nada escreve no banco
+    real (data/atendeai.db) durante os testes.
+    """
+    from app import whatsapp
+
+    monkeypatch.setenv("ATENDEAI_DB_PATH", str(tmp_path / "atendeai-teste.db"))
     whatsapp.reset_state()
     yield
     whatsapp.reset_state()

@@ -27,6 +27,8 @@ CATEGORY_FAQ_QUERY = {
     "wifi_senha": "trocar senha wi-fi",
     "fatura": "segunda via fatura",
     "contestacao_cobranca": "contestação cobrança fatura",
+    "negociacao_fatura": "negociar fatura desconto parcelar",
+    "apn_celular": "configurar apn celular",
     "visita_tecnica": "visita técnica",
     "visita_imovel": "visita imóvel",
     "segunda_via_boleto": "segunda via boleto aluguel",

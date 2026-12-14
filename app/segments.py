@@ -102,16 +102,21 @@ SEGMENTS = {
     "provedor": {
         "label": "Provedor de internet",
         "categories": {
-            "sem_conexao": {"label": "sem conexão", "keywords": ["sem internet", "sem conexão", "sem conexao", "caiu a internet", "internet caiu", "não conecta", "nao conecta", "luz vermelha"], "priority": "alta", "reply": "Sinto muito pela queda. Vou registrar seu chamado agora; se o problema for na rede da sua rua, nossa equipe técnica assume e você acompanha pelo protocolo."},
+            "sem_conexao": {"label": "sem conexão", "keywords": ["sem internet", "sem conexão", "sem conexao", "caiu a internet", "internet caiu", "não conecta", "nao conecta", "luz vermelha", "los", "los vermelha", "los vermelho", "luz los", "reiniciar", "reinicia", "reboot", "modem"], "priority": "alta", "reply": "Sinto muito pela queda. Vou registrar seu chamado agora; se o problema for na rede da sua rua, nossa equipe técnica assume e você acompanha pelo protocolo."},
             "internet_lenta": {"label": "internet lenta", "keywords": ["internet lenta", "muito lenta", "travando", "oscilando", "sinal fraco"], "priority": "media", "reply": "Entendi, internet lenta atrapalha tudo. Vou registrar e passar as verificações iniciais; persistindo, a equipe técnica assume."},
-            "wifi_senha": {"label": "nome e senha do Wi-Fi", "keywords": ["senha do wi-fi", "senha do wifi", "trocar a senha", "nome da rede", "mudar a senha"], "priority": "baixa", "reply": "Posso ajudar com a troca de nome e senha do Wi-Fi. Por segurança, nunca me envie sua senha atual nem código de confirmação."},
+            "apn_celular": {"label": "APN do celular", "keywords": ["apn", "celular sem internet", "dados móveis", "dados moveis", "chip sem internet", "celular não tem internet", "celular nao tem internet", "configurar apn", "configurar o apn"], "priority": "media", "reply": "Entendi, celular sem internet. A configuração de APN chega por SMS automático: abra a mensagem e aplique, depois reinicie o celular. Se o SMS não chegar, registro para o atendente enviar de novo."},
+            "wifi_senha": {"label": "nome e senha do Wi-Fi", "keywords": ["senha do wi-fi", "senha do wifi", "trocar a senha", "nome da rede", "mudar a senha", "configuro", "configurar wi-fi", "configurar o wi-fi", "configuração do wi-fi", "configuracao do wifi", "configurar a senha"], "priority": "baixa", "reply": "Posso ajudar com a troca de nome e senha do Wi-Fi. Por segurança, nunca me envie sua senha atual nem código de confirmação."},
             "fatura": {"label": "fatura e segunda via", "keywords": ["segunda via", "2ª via", "2a via", "fatura", "boleto", "vencimento"], "priority": "baixa", "reply": "Posso ajudar com a segunda via e o vencimento da sua fatura pelos canais oficiais. Nunca pague boleto recebido de número desconhecido."},
-            "contestacao_cobranca": {"label": "contestação de cobrança", "keywords": ["contestação", "contestacao", "cobrança errada", "cobranca errada", "cobrado a mais", "valor errado"], "priority": "media", "reply": "Entendi a contestação. Vou registrar com os detalhes e passar para a equipe conferir sua fatura antes de qualquer ajuste."},
+            "negociacao_fatura": {"label": "negociação de fatura", "keywords": ["negociar", "negociação", "negociacao", "desconto", "parcelar", "parcelamento", "condições de pagamento", "condicoes de pagamento", "renegociar"], "priority": "media", "reply": "Entendi, você quer negociar sua fatura. Temos condições padrão de negociação, mas os valores são definidos pela nossa equipe — não informo valores por aqui. Já registrei seu pedido e um atendente vai negociar com você."},
+            "contestacao_cobranca": {"label": "contestação de cobrança", "keywords": ["contestação", "contestacao", "contestar", "cobrança errada", "cobranca errada", "cobrado a mais", "valor errado", "veio errada", "veio errado", "fatura errada", "cobrança indevida", "cobranca indevida", "valor incorreto", "não reconheço", "nao reconheco", "cobraram", "valor que não é meu", "valor que nao e meu", "não é meu", "nao e meu"], "priority": "media", "reply": "Entendi a contestação. Para registrar, me diga: qual fatura, qual valor e o que está errado? Se tiver a foto da fatura, pode enviar. Vou passar para a equipe conferir sua fatura antes de qualquer ajuste."},
             "visita_tecnica": {"label": "visita técnica", "keywords": ["visita técnica", "visita tecnica", "técnico", "tecnico", "agendar visita"], "priority": "media", "reply": "Posso registrar o pedido de visita técnica. Me diga o melhor dia e período, que a equipe confirma o agendamento."},
             "pagamento": {"label": "pagamento", "keywords": ["pagamento", "pix", "cartão", "cartao", "estorno", "reembolso"], "priority": "media", "reply": "Entendi sua dúvida sobre pagamento. Vou direcionar para a equipe conferir os dados e orientar os próximos passos."},
             "cancelamento": {"label": "cancelamento", "keywords": ["cancelar", "cancelamento", "quero cancelar"], "priority": "media", "reply": "Posso ajudar com sua solicitação de cancelamento. Vou registrar e a equipe confirma as condições antes de qualquer ação."},
         },
-        "sensitive_categories": ("contestacao_cobranca", "pagamento", "cancelamento"),
+        "sensitive_categories": ("contestacao_cobranca", "negociacao_fatura", "pagamento", "cancelamento"),
+        # Fluxos que pedem o nome completo (regra do call center, 14/12):
+        # negociação, contestação, 2ª via e troca de senha do Wi-Fi.
+        "identification_categories": ("negociacao_fatura", "contestacao_cobranca", "fatura", "wifi_senha"),
         "welcome": (
             "Olá! Você está no suporte da {business_name}. 📶\n\n"
             "Resolvo por aqui: internet lenta ou sem conexão, troca de nome e senha do Wi-Fi, segunda via de fatura, contestação de cobrança e agendamento de visita técnica.\n\n"
@@ -174,3 +179,11 @@ def get_segment(segment: str | None) -> dict:
 def segment_name(segment: str | None) -> str:
     name = (segment or DEFAULT_SEGMENT).strip().lower()
     return name if name in SEGMENTS else DEFAULT_SEGMENT
+
+
+def requires_identification(segment: str | None, category: str) -> bool:
+    """O fluxo pede o nome completo do cliente (regra do call center).
+
+    Segmentos sem ``identification_categories`` não pedem nome nenhum.
+    """
+    return category in get_segment(segment).get("identification_categories", ())
