@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AtendeAI — Painel do técnico</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 12px; background: #f4f4f2; color: #1c1c1c; }
+  header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  h1 { font-size: 20px; margin: 4px 0; }
+  h2 { font-size: 16px; margin: 18px 0 8px; }
+  button { cursor: pointer; border: 1px solid #999; background: #fff; border-radius: 6px; padding: 8px 12px; font-size: 14px; }
+  button.primary { background: #1a6b2e; color: #fff; border-color: #1a6b2e; }
+  button.danger { background: #8b1e1e; color: #fff; border-color: #8b1e1e; }
+  #alerta { background: #fff3cd; border: 1px solid #d9a400; border-radius: 8px; padding: 12px; margin: 10px 0; font-weight: bold; }
+  #dashboard { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 14px; text-align: center; }
+  .card .num { font-size: 38px; font-weight: 800; line-height: 1.1; }
+  .card .rotulo { font-size: 13px; color: #555; margin-top: 4px; }
+  .card.destaque { border-color: #d9a400; background: #fffbe6; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li.item { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; }
+  li.item.urgente { border-left: 5px solid #c0392b; }
+  li.item small { color: #555; }
+  #detalhe { background: #fff; border: 1px solid #999; border-radius: 10px; padding: 14px; margin-top: 8px; }
+  #detalhe pre { white-space: pre-wrap; word-wrap: break-word; background: #f4f4f2; padding: 8px; border-radius: 6px; font-size: 13px; }
+  .acoes { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+  .muted { color: #666; font-size: 13px; }
+  .msg-in { color: #1a4d8f; }
+  .msg-out { color: #1a6b2e; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AtendeAI — Painel do técnico</h1>
+  <div>
+    <button id="som" type="button">Som: desligado</button>
+    <span id="atualizado" class="muted"></span>
+  </div>
+</header>
+
+<div id="alerta" hidden></div>
+
+<!-- Dashboard: o resumo vem primeiro, depois a lista. Números grandes,
+     legíveis no celular de relance. Fonte: GET /painel/api/resumo.
+     A fila e o detalhe também vêm dos endpoints próprios do painel
+     (/painel/api/*), então tudo carrega com a senha do painel, sem a
+     chave de admin. -->
+<section id="dashboard" aria-label="Resumo">
+  <div class="card destaque"><div class="num" id="num-abertos">–</div><div class="rotulo">abertos / aguardando técnico</div></div>
+  <div class="card"><div class="num" id="num-guia">–</div><div class="rotulo">resolvidos pelo guia (hoje)</div></div>
+  <div class="card"><div class="num" id="num-sessoes">–</div><div class="rotulo">sessões remotas ativas</div></div>
+  <div class="card"><div class="num" id="num-total">–</div><div class="rotulo">chamados hoje</div></div>
+</section>
+
+<section>
+  <h2>Mais urgentes</h2>
+  <ul id="urgentes"><li class="muted">Carregando…</li></ul>
+</section>
+
+<section>
+  <h2>Fila</h2>
+  <ul id="fila"><li class="muted">Carregando…</li></ul>
+</section>
+
+<section id="detalhe" hidden></section>
+
+<p class="muted">Atualização automática a cada 15 segundos. Alerta visual e sonoro quando chega um chamado novo ou uma sessão remota é aceita. Sem notificação por WhatsApp ou e-mail — o painel é o canal (decisão documentada no CHANGELOG da v0.11.0).</p>
+
+<script>
+let somLigado = false;
+let audioCtx = null;
+let vistos = new Set();
+let sessoes = {};
+let primeiraCarga = true;
+
+document.getElementById('som').addEventListener('click', function () {
+  somLigado = !somLigado;
+  if (somLigado && !audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; } }
+  if (audioCtx && audioCtx.state === 'suspended') { audioCtx.resume(); }
+  this.textContent = somLigado ? 'Som: ligado' : 'Som: desligado';
+});
+
+function bip() {
+  if (!somLigado || !audioCtx) return;
+  [0, 0.25].forEach(function (atraso) {
+    const osc = audioCtx.createOscillator();
+    const ganho = audioCtx.createGain();
+    osc.connect(ganho); ganho.connect(audioCtx.destination);
+    osc.frequency.value = 880;
+    ganho.gain.setValueAtTime(0.15, audioCtx.currentTime + atraso);
+    osc.start(audioCtx.currentTime + atraso);
+    osc.stop(audioCtx.currentTime + atraso + 0.18);
+  });
+}
+
+function mostrarAlerta(texto) {
+  const el = document.getElementById('alerta');
+  el.textContent = texto;
+  el.hidden = false;
+  bip();
+  setTimeout(function () { el.hidden = true; }, 30000);
+}
+
+function esc(texto) {
+  return String(texto == null ? '' : texto).replace(/[&<>"']/g, function (c) {
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+
+async function carregar() {
+  try {
+    const resumo = await (await fetch('/painel/api/resumo')).json();
+    document.getElementById('num-abertos').textContent = resumo.abertos + resumo.aguardando_tecnico;
+    document.getElementById('num-guia').textContent = resumo.resolvidos_pelo_guia;
+    document.getElementById('num-sessoes').textContent = resumo.sessoes_remotas_ativas;
+    document.getElementById('num-total').textContent = resumo.total;
+
+    const urg = document.getElementById('urgentes');
+    urg.innerHTML = resumo.urgentes.length ? '' : '<li class="muted">Nada urgente no momento.</li>';
+    resumo.urgentes.forEach(function (t) {
+      const li = document.createElement('li');
+      li.className = 'item urgente';
+      li.innerHTML = '<strong>' + esc(t.protocol) + '</strong> — ' + esc(t.category) +
+        ' <small>(' + esc(t.motivo) + ' · ' + esc(t.created_at) + ')</small>';
+      li.addEventListener('click', function () { abrirDetalhe(t.protocol); });
+      urg.appendChild(li);
+    });
+
+    const fila = await (await fetch('/painel/api/fila?limit=100')).json();
+    const lista = document.getElementById('fila');
+    lista.innerHTML = fila.items.length ? '' : '<li class="muted">Fila vazia.</li>';
+    fila.items.forEach(function (t) {
+      const li = document.createElement('li');
+      li.className = 'item';
+      li.innerHTML = '<strong>' + esc(t.protocol) + '</strong> — ' + esc(t.category) +
+        ' · ' + esc(t.status) +
+        (t.equipamento ? ' · ' + esc(t.equipamento) : '') +
+        (t.remote_status ? ' · sessão: ' + esc(t.remote_status) : '') +
+        '<br><small>' + esc(t.customer_number) + ' · ' + esc(t.created_at) + '</small>';
+      li.addEventListener('click', function () { abrirDetalhe(t.protocol); });
+      lista.appendChild(li);
+
+      if (!primeiraCarga && !vistos.has(t.protocol)) {
+        mostrarAlerta('Novo chamado: ' + t.protocol + ' (' + t.category + ').');
+      }
+      const anterior = sessoes[t.protocol];
+      if (!primeiraCarga && anterior && anterior !== t.remote_status &&
+          (t.remote_status === 'em_visualizacao' || t.remote_status === 'em_controle')) {
+        mostrarAlerta('Sessão remota aceita no chamado ' + t.protocol + '.');
+      }
+      vistos.add(t.protocol);
+      sessoes[t.protocol] = t.remote_status || '';
+    });
+    document.getElementById('atualizado').textContent = 'Atualizado às ' + new Date().toLocaleTimeString('pt-BR');
+    primeiraCarga = false;
+  } catch (e) {
+    document.getElementById('atualizado').textContent = 'Falha ao atualizar — tentando de novo em 15s.';
+  }
+}
+
+async function acao(url, corpo, depois) {
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(corpo || {})
+  });
+  if (!resp.ok) { alert('Ação não concluída (' + resp.status + ').'); return; }
+  if (depois) depois();
+}
+
+async function abrirDetalhe(protocol) {
+  const dados = await (await fetch('/painel/api/ticket/' + encodeURIComponent(protocol))).json();
+  const t = dados.ticket;
+  const d = dados.diagnostico || {};
+  const el = document.getElementById('detalhe');
+  el.hidden = false;
+  let html = '<h2>Chamado ' + esc(t.protocol) + '</h2>' +
+    '<p><strong>Categoria:</strong> ' + esc(t.category) + ' · <strong>Status:</strong> ' + esc(t.status) +
+    ' · <strong>Suporte:</strong> ' + esc(d.suporte_status || '—') + '</p>' +
+    '<p><strong>Cliente:</strong> ' + esc(t.customer_name || '—') + ' · ' + esc(t.customer_number) + '</p>' +
+    '<p><strong>Equipamento:</strong> ' + esc(d.equipamento || '—') + ' ' + esc(d.modelo || '') +
+    ' · <strong>Sintoma:</strong> ' + esc(d.sintoma || '—') + '</p>' +
+    (d.diagnostico ? '<p><strong>Diagnóstico:</strong> ' + esc(d.diagnostico) + '</p>' : '') +
+    (d.passo_resolucao ? '<p><strong>Passo que resolveu:</strong> ' + esc(d.passo_resolucao) + '</p>' : '');
+  if (d.perguntas_respostas && d.perguntas_respostas.length) {
+    html += '<h3>Perguntas e respostas</h3><ul>' + d.perguntas_respostas.map(function (p) {
+      return '<li><strong>' + esc(p.pergunta) + '</strong> — ' + esc(p.resposta == null ? '(aguardando)' : p.resposta) + '</li>';
+    }).join('') + '</ul>';
+  }
+  if (d.verificacoes_tentadas && d.verificacoes_tentadas.length) {
+    html += '<h3>Verificações tentadas</h3><ul>' + d.verificacoes_tentadas.map(function (v) {
+      return '<li>' + esc(v.verificacao) + ' — <strong>' + esc(v.resultado) + '</strong>' +
+        (v.detalhe ? ' (' + esc(v.detalhe) + ')' : '') + '</li>';
+    }).join('') + '</ul>';
+  }
+  if (dados.remote_events && dados.remote_events.length) {
+    html += '<h3>Sessão remota</h3><ul>' + dados.remote_events.map(function (e) {
+      return '<li>' + esc(e.created_at) + ' — ' + esc(e.event) + ' (' + esc(e.actor || '') + ')' +
+        (e.detail ? ' — ' + esc(e.detail) : '') + '</li>';
+    }).join('') + '</ul>';
+  }
+  if (dados.messages && dados.messages.length) {
+    html += '<h3>Mensagens</h3>' + dados.messages.map(function (m) {
+      return '<p class="' + (m.direction === 'in' ? 'msg-in' : 'msg-out') + '"><small>' +
+        esc(m.created_at) + '</small><br>' + esc(m.text) + '</p>';
+    }).join('');
+  }
+  html += '<div class="acoes">' +
+    '<button type="button" class="primary" id="btn-assumir">Assumir chamado</button>' +
+    '<button type="button" id="btn-resolver">Marcar resolvido</button>' +
+    '<button type="button" id="btn-sessao">Criar sessão remota</button>' +
+    '<button type="button" id="btn-controle">Aprovar controle</button>' +
+    '<button type="button" class="danger" id="btn-encerrar">Encerrar sessão</button>' +
+    '</div>';
+  el.innerHTML = html;
+  el.scrollIntoView();
+
+  document.getElementById('btn-assumir').addEventListener('click', function () {
+    acao('/painel/api/ticket/' + encodeURIComponent(protocol) + '/assumir', {}, function () { carregar(); abrirDetalhe(protocol); });
+  });
+  document.getElementById('btn-resolver').addEventListener('click', function () {
+    acao('/painel/api/ticket/' + encodeURIComponent(protocol) + '/resolver', {}, function () { carregar(); abrirDetalhe(protocol); });
+  });
+  document.getElementById('btn-sessao').addEventListener('click', function () {
+    acao('/painel/api/ticket/' + encodeURIComponent(protocol) + '/sessao-remota', {}, function () { carregar(); abrirDetalhe(protocol); });
+  });
+  document.getElementById('btn-controle').addEventListener('click', function () {
+    const sid = t.remote_session_id || '';
+    if (!sid) { alert('Sem sessão remota neste chamado.'); return; }
+    acao('/painel/api/sessao-remota/' + encodeURIComponent(sid) + '/aprovar', {tipo: 'controle'}, function () { carregar(); abrirDetalhe(protocol); });
+  });
+  document.getElementById('btn-encerrar').addEventListener('click', function () {
+    const sid = t.remote_session_id || '';
+    if (!sid) { alert('Sem sessão remota neste chamado.'); return; }
+    acao('/painel/api/sessao-remota/' + encodeURIComponent(sid) + '/encerrar', {motivo: 'encerrado pelo técnico no painel'}, function () { carregar(); abrirDetalhe(protocol); });
+  });
+}
+
+carregar();
+setInterval(carregar, 15000);
+</script>
+</body>
+</html>

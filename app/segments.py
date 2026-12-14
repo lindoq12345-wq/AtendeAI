@@ -135,6 +135,48 @@ SEGMENTS = {
         ),
         "media_ack": "Recebi seu arquivo, obrigado. Ele já ficou anexado ao seu chamado (protocolo {protocol}) para a equipe conferir.",
     },
+    "suporte_tecnico": {
+        # Segmento de suporte técnico (MVP de suporte remoto, v0.11.0):
+        # os 5 grupos da seção 2.2 do MVP (computador, celular,
+        # impressora/scanner, rede, periféricos) como categorias de
+        # triagem. Sensíveis (sempre humano): acesso remoto, alteração
+        # de rede, reinício e pagamento. "sem categoria" é o fallback
+        # "outros" da triagem — nenhum sintoma cai no vazio.
+        "label": "Suporte técnico",
+        "categories": {
+            # Ordem importa na triagem (primeiro casamento vence):
+            # "computador não reconhece a webcam" é periférico, não
+            # computador; "celular sem internet" é celular, não rede.
+            "impressora_scanner": {"label": "impressora ou scanner", "keywords": ["impressora", "scanner", "multifuncional", "não imprime", "nao imprime", "offline", "fila de impressão", "fila de impressao", "não digitaliza", "nao digitaliza"], "priority": "media", "reply": "Entendi, problema na impressora. Vou fazer umas perguntas rápidas para identificar o que aconteceu e te passar as verificações."},
+            "perifericos": {"label": "periféricos", "keywords": ["webcam", "câmera", "camera", "teclado", "mouse", "headset", "fone", "monitor", "não reconhece", "nao reconhece"], "priority": "media", "reply": "Entendi, problema no periférico. Vou fazer umas perguntas rápidas para identificar o que aconteceu e te passar as verificações."},
+            "celular": {"label": "celular", "keywords": ["celular", "android", "iphone", "smartphone", "celular sem internet", "sem sinal", "aplicativo não abre", "aplicativo nao abre"], "priority": "media", "reply": "Entendi, problema no celular. Vou fazer umas perguntas rápidas para identificar o que aconteceu."},
+            "wifi_rede": {"label": "Wi-Fi e rede", "keywords": ["roteador", "modem", "wifi", "wi-fi", "sem internet", "não navega", "nao navega", "rede não aparece", "rede nao aparece", "sinal fraco", "luz vermelha", "los"], "priority": "alta", "reply": "Entendi, problema no Wi-Fi. Vou fazer umas perguntas rápidas para identificar se é no seu equipamento ou na rede da rua."},
+            "computador": {"label": "computador", "keywords": ["computador", "notebook", "desktop", "tela azul", "não liga", "nao liga", "lento", "travando", "sem som", "windows"], "priority": "media", "reply": "Entendi, problema no computador. Vou fazer umas perguntas rápidas para identificar o que aconteceu e te passar as verificações."},
+            "acesso_remoto": {"label": "acesso remoto", "keywords": ["acesso remoto", "controle remoto", "ver minha tela", "ver a tela", "acessar meu computador", "acessar o computador"], "priority": "media", "reply": "Entendi, você quer que um técnico veja sua tela. Isso é sempre com a sua autorização — já registrei e um técnico vai assumir."},
+            "alteracao_rede": {"label": "alteração de rede", "keywords": ["alterar a rede", "mudar a rede", "mudar configuração", "mudar configuracao", "configuração de rede", "configuracao de rede"], "priority": "media", "reply": "Entendi, alteração na rede. Isso é sempre com a sua autorização e com um técnico — já registrei e a equipe assume."},
+            "reinicio": {"label": "reinício", "keywords": ["reiniciar", "reinicia", "reboot", "reiniciar o computador", "reiniciar o modem"], "priority": "media", "reply": "Entendi, reinício. Já registrei e um técnico vai orientar o reinício com você."},
+            "pagamento": {"label": "pagamento", "keywords": ["cobrança", "cobranca", "pagamento", "pix", "cartão", "cartao", "estorno", "reembolso"], "priority": "media", "reply": "Entendi sua dúvida sobre pagamento. Vou direcionar para a equipe conferir os dados e orientar os próximos passos."},
+        },
+        "sensitive_categories": ("acesso_remoto", "alteracao_rede", "reinicio", "pagamento"),
+        "welcome": (
+            "Olá! Você está no suporte técnico da {business_name}. 🛠️\n\n"
+            "Eu ajudo na hora com: computador, celular, impressora, Wi-Fi e periféricos (webcam, teclado, headset). "
+            "Faço umas perguntas rápidas e te passo as verificações — do mais simples ao mais invasivo.\n\n"
+            "Se eu não resolver, passo tudo organizado para um técnico, sem você repetir nada.\n\n"
+            "Segurança: a {business_name} nunca pede sua senha nem código de confirmação, e nunca pede para abrir o equipamento.\n\n"
+            "O que aconteceu com seu equipamento?"
+        ),
+        "handoff": (
+            "Registrei seu chamado ({category_label}, protocolo {protocol}) e já passei para nossa equipe técnica. "
+            "O retorno é em horário comercial ({hours_label}), por este mesmo número, e ninguém perde o lugar na fila. "
+            "Não precisa enviar de novo."
+        ),
+        "off_hours": (
+            "Obrigado pela mensagem! Nossa equipe técnica atende {hours_label}. "
+            "Seu chamado já ficou registrado e eu sigo por aqui 24h para registrar ocorrências e tirar dúvidas."
+        ),
+        "media_ack": "Recebi seu arquivo, obrigado. Ele já ficou anexado ao seu chamado (protocolo {protocol}) para a equipe conferir.",
+    },
     "imobiliaria": {
         "label": "Imobiliária",
         "categories": {

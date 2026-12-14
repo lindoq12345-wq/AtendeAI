@@ -47,13 +47,15 @@ logger = logging.getLogger("atendeai.remote")
 # Categorias em que ver a tela do cliente ajuda a resolver. Fatura,
 # negociação, contestação, pagamento e cancelamento NÃO entram: não há
 # nada para ver na tela, e são assuntos de humano. "midia" e "outros"
-# também não. As categorias de suporte (computador, impressora_scanner,
-# perifericos) ainda não existem como segmento — entram na lista para
-# valerem quando o segmento suporte_tecnico chegar, sem mudar código.
+# também não. "wifi_rede" (segmento suporte_tecnico, v0.11.0) entra:
+# um problema de Wi-Fi no computador do cliente pode ser diagnosticado
+# vendo a tela — a exceção continua sendo o sintoma de rede externa
+# (LOS vermelha, falha massiva), barrado por EXTERNAL_NETWORK_KEYWORDS.
 REMOTE_ELIGIBLE_CATEGORIES = (
     "sem_conexao",
     "internet_lenta",
     "wifi_senha",
+    "wifi_rede",
     "computador",
     "impressora_scanner",
     "perifericos",
