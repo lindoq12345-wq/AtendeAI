@@ -1,6 +1,25 @@
 # Histórico de versões
 
 ## 0.11.0 — Diagnóstico estruturado + painel do técnico
+- Guia no WhatsApp (decisão do Lindoq, 14/12): o guia passa a ser
+  acionado também no webhook (`compose_reply`) quando o segmento do
+  cliente é `suporte_tecnico` — a triagem caindo numa das 5 categorias
+  do guia abre o diálogo, e uma sessão em andamento continua por ali
+  (sem re-perguntar). Os endpoints `POST /suporte/iniciar` e
+  `POST /suporte/responder` continuam funcionando como estão. A FAQ
+  real, a identificação e a sessão remota não mudam de comportamento.
+- Senha separada do painel (decisão do Lindoq, 14/12): `GET /painel`
+  (e os endpoints próprios `/painel/api/*`) aceita, além da chave de
+  admin, uma senha própria da variável `ATENDEAI_PAINEL_SENHA`
+  (configurar no `.env`, valor diferente da chave; sem ela, só a chave
+  de admin abre o painel). A senha do painel abre SÓ o painel: não
+  abre `GET /handover`, `GET /handover/{protocolo}`, `/suporte/*` nem
+  `GET /resumo-dia`. Consequência conhecida: a página do painel também
+  chama `/handover` e `/suporte/chamado/{protocolo}` — com a senha do
+  painel essas chamadas respondem 401 e a lista/detalhe não carregam;
+  o dashboard e assumir/resolver funcionam. Se o Lindoq quiser o
+  painel inteiro com a senha separada, o passo é criar endpoints
+  próprios do painel para lista e detalhe.
 - Diagnóstico estruturado (`app/diagnostico.py`, novo): o guia identifica
   equipamento e sintoma, faz no máximo 3 perguntas curtas (uma de cada
   vez, só as que mudam o próximo passo), orienta verificações seguras do

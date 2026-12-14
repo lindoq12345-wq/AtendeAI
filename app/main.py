@@ -72,6 +72,61 @@ def require_admin_key(
         headers={"WWW-Authenticate": 'Basic realm="AtendeAI"'},
     )
 
+
+def require_painel_auth(
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> None:
+    """Autenticação do painel do técnico (v0.11.0, decisão do Lindoq):
+    duas credenciais, dois escopos — e a chave de admin continua
+    abrindo tudo como antes.
+
+    - Chave de admin (``ATENDEAI_ADMIN_API_KEY``, via ``X-API-Key`` ou
+      HTTP Basic): abre o painel E toda a API, como hoje.
+    - Senha do painel (``ATENDEAI_PAINEL_SENHA``, via ``X-API-Key`` ou
+      HTTP Basic): abre SÓ o painel — ``GET /painel`` e os endpoints
+      próprios do painel (``/painel/api/*``: resumo, assumir, resolver).
+      Ela NÃO abre a API de transbordo (``GET /handover``,
+      ``GET /handover/{protocolo}``), os endpoints de suporte
+      (``/suporte/*``) nem ``GET /resumo-dia`` — esses continuam
+      exigindo a chave de admin (ver ``require_admin_key``).
+
+    Como configurar as duas (veja ``.env.example``): gere duas senhas
+    longas e diferentes, uma por variável, e guarde só no ``.env`` —
+    nunca versione, nunca cole no chat, nunca commite segredo. Sem
+    senha do painel configurada, só a chave de admin abre o painel.
+    Sem nenhuma das duas, 401 com ``WWW-Authenticate: Basic``.
+
+    Consequência conhecida: a página do painel também chama
+    ``GET /handover`` e ``GET /suporte/chamado/{protocolo}`` (e as
+    ações de sessão remota) — com a senha do painel, essas chamadas
+    respondem 401 e a lista/detalhe não carregam. Quem entra com a
+    senha do painel vê o dashboard e assume/resolve; a fila completa
+    e o detalhe pedem a chave de admin. Se o Lindoq quiser o painel
+    inteiro com a senha separada, o passo é criar endpoints próprios
+    do painel (``/painel/api/*``) para lista e detalhe — não está
+    nesta versão, por decisão de escopo.
+    """
+    expected_admin = os.getenv("ATENDEAI_ADMIN_API_KEY") or ""
+    if expected_admin:
+        if x_api_key and secrets.compare_digest(x_api_key, expected_admin):
+            return
+        password = _basic_password(authorization)
+        if password and secrets.compare_digest(password, expected_admin):
+            return
+    expected_painel = os.getenv("ATENDEAI_PAINEL_SENHA") or ""
+    if expected_painel:
+        if x_api_key and secrets.compare_digest(x_api_key, expected_painel):
+            return
+        password = _basic_password(authorization)
+        if password and secrets.compare_digest(password, expected_painel):
+            return
+    raise HTTPException(
+        status_code=401,
+        detail="credencial do painel inválida ou ausente",
+        headers={"WWW-Authenticate": 'Basic realm="AtendeAI"'},
+    )
+
 app = FastAPI(
     title="AtendeAI",
     description="Assistente de atendimento para classificar solicitações e consultar perguntas frequentes.",
@@ -348,21 +403,24 @@ def resumo_dia(data: str | None = Query(default=None, description="Dia (AAAA-MM-
 # ----------------------------------------------------------------------
 # Painel do técnico (v0.11.0) — uma página servida pelo próprio app,
 # sem dependência nova e sem hospedagem nova. Autenticação: HTTP Basic
-# Auth com a chave de admin como senha (o navegador pede e guarda; a
-# chave nunca aparece no HTML/JS). A página chama a API que já existe
-# (GET /handover, GET /suporte/chamado/{protocolo}, ações de sessão) —
-# o navegador reenvia as credenciais Basic sozinho, por ser mesma
-# origem. Notificação: polling a cada 15s + alerta visual e sonoro
-# quando chega um chamado novo ou uma sessão remota é aceita. Sem push
-# de WhatsApp (só com a API oficial da Meta/CNPJ, passo futuro) e sem
-# e-mail — decisão documentada no CHANGELOG da v0.11.0.
+# Auth com a chave de admin como senha, ou com a senha própria do
+# painel (ATENDEAI_PAINEL_SENHA) — ver require_painel_auth. A senha do
+# painel abre só o painel (GET /painel e /painel/api/*); a página
+# também chama a API que já existe (GET /handover,
+# GET /suporte/chamado/{protocolo}, ações de sessão) — o navegador
+# reenvia as credenciais Basic sozinho, por ser mesma origem, e essas
+# chamadas pedem a chave de admin. Notificação: polling a cada 15s +
+# alerta visual e sonoro quando chega um chamado novo ou uma sessão
+# remota é aceita. Sem push de WhatsApp (só com a API oficial da
+# Meta/CNPJ, passo futuro) e sem e-mail — decisão documentada no
+# CHANGELOG da v0.11.0.
 # ----------------------------------------------------------------------
 
 _PAINEL_HTML = (Path(__file__).resolve().parent / "painel.html").read_text(encoding="utf-8")
 
 
 @app.get("/painel", response_class=HTMLResponse)
-def painel(_admin: None = Depends(require_admin_key)):
+def painel(_admin: None = Depends(require_painel_auth)):
     """Página do painel do técnico (HTML + JS, sem dependência nova)."""
     return _PAINEL_HTML
 
@@ -389,7 +447,7 @@ def _ordenar_urgentes(tickets: list[dict]) -> list[dict]:
 
 
 @app.get("/painel/api/resumo")
-def painel_resumo(_admin: None = Depends(require_admin_key)):
+def painel_resumo(_admin: None = Depends(require_painel_auth)):
     """Dados do dashboard do painel: contagens do dia e os casos mais
     urgentes no topo. É o que a tela principal lê antes da lista."""
     store = get_store()
@@ -439,12 +497,12 @@ def _painel_mudar_status(protocol: str, status: str, suporte_status: str) -> dic
 
 
 @app.post("/painel/api/ticket/{protocol}/assumir")
-def painel_assumir(protocol: str, _admin: None = Depends(require_admin_key)):
+def painel_assumir(protocol: str, _admin: None = Depends(require_painel_auth)):
     """Técnico assume o chamado (fila -> em_atendimento)."""
     return _painel_mudar_status(protocol, "em_atendimento", "em_atendimento")
 
 
 @app.post("/painel/api/ticket/{protocol}/resolver")
-def painel_resolver(protocol: str, _admin: None = Depends(require_admin_key)):
+def painel_resolver(protocol: str, _admin: None = Depends(require_painel_auth)):
     """Técnico marca o chamado como resolvido."""
     return _painel_mudar_status(protocol, "resolvido", "resolvido")

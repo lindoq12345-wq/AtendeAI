@@ -33,10 +33,11 @@ from fastapi import APIRouter, BackgroundTasks, Request
 
 from app.agents.orchestrator import run_orchestrator
 from app.client_config import is_business_hours, load_client_config, render_text
+from app import diagnostico as diagnostico_module
 from app.handover import get_store, mask_number, reset_store_cache
 from app import remote as remote_module
 from app.identification import IDENTIFICATION_REQUEST, extract_name
-from app.segments import get_segment, requires_identification
+from app.segments import get_segment, requires_identification, segment_name
 from app.triage import analyze_message
 
 logger = logging.getLogger("atendeai.whatsapp")
@@ -53,6 +54,13 @@ router = APIRouter()
 _last_seen: dict[str, datetime] = {}
 WELCOME_WINDOW = timedelta(hours=24)
 MEDIA_KEYS = ("imageMessage", "documentMessage", "audioMessage", "videoMessage")
+
+
+# Categorias de triagem do segmento suporte_tecnico que o guia cobre
+# (os 5 grupos do MVP, seção 2.2). Sensíveis (acesso remoto, alteração
+# de rede, reinício, pagamento) e "outros" NÃO entram no guia: seguem
+# o fluxo normal do orquestrador (revisão humana).
+GUIA_CATEGORIAS = ("impressora_scanner", "perifericos", "celular", "wifi_rede", "computador")
 
 
 def reset_state() -> None:
@@ -190,6 +198,33 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
 
     segment = config["segment"]
     store = get_store()
+
+    # Guia de suporte no WhatsApp (v0.11.0, decisão do Lindoq): quando o
+    # segmento do cliente é suporte_tecnico, o guia entra no webhook —
+    # sem tirar o acesso por painel/API (POST /suporte/iniciar e
+    # /suporte/responder continuam iguais). Duas portas de entrada:
+    # (a) o cliente já está numa sessão de diagnóstico em andamento —
+    # a resposta avança o diálogo (a memória do módulo impede
+    # re-perguntar); (b) sem sessão ativa, a triagem caiu numa das 5
+    # categorias do guia — abre o diálogo. Qualquer outro segmento ou
+    # categoria segue o fluxo normal abaixo: a FAQ real, a
+    # identificação e a sessão remota não mudam de comportamento.
+    # O guia vem antes do bloco do nome: a resposta a uma pergunta do
+    # guia ("não aparece", "só no celular") é do diálogo, não um nome.
+    if segment_name(segment) == "suporte_tecnico":
+        ativo = store.find_active_diagnostico(number, client_id)
+        if ativo is not None:
+            resultado = diagnostico_module.responder(
+                store, number=number, message=text, client_id=client_id, now=now)
+            return _finish_reply(store, number, text, resultado["reply"],
+                                 category=resultado["categoria"], protocol=resultado["protocol"],
+                                 client_id=client_id, now=now, config=config)
+        if analyze_message(text, segment=segment)["category"] in GUIA_CATEGORIAS:
+            resultado = diagnostico_module.iniciar(
+                store, number=number, message=text, client_id=client_id, now=now)
+            return _finish_reply(store, number, text, resultado["reply"],
+                                 category=resultado["categoria"], protocol=resultado["protocol"],
+                                 client_id=client_id, now=now, config=config)
 
     # O nome chega numa mensagem isolada, depois do pedido: se parece um
     # nome completo e não é um pedido conhecido, registra no ticket
