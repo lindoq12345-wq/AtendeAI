@@ -19,6 +19,14 @@ ticket, sem histórico e sem painel. Este módulo troca isso por SQLite:
   ``ATENDEAI_CLIENT_ID`` ou de ``config/cliente.json``; padrão ``default``.
 - Idempotência por ``message_id`` da Evolution: webhook duplicado não
   cria ticket duplicado — o segundo envio devolve o ticket original.
+- Sessão remota (RustDesk, v0.10.0): o ticket carrega ``remote_session_id``
+  e ``remote_status`` (``oferecida`` / ``em_visualizacao`` / ``em_controle`` /
+  ``encerrada`` / ``recusada``) e a tabela ``remote_events`` registra cada
+  evento da sessão com hora e autor (oferta, aceite, aprovação de controle,
+  aprovação de rede/reinício, encerramento). A sessão nasce sempre em
+  visualização; controle, rede e reinício exigem aprovações separadas
+  (``app/remote.py``). Nenhuma senha ou código é guardado aqui: o código
+  de uso único do RustDesk vive só no cliente RustDesk, nunca no banco.
 
 Protocolo — divergência documentada com o checklist do time: o time
 decidiu protocolo global via ``AUTOINCREMENT``; esta PR mantém o formato
@@ -69,6 +77,46 @@ ALLOWED_TRANSITIONS = {
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
 
+# Sessão remota (RustDesk): estados possíveis do ticket. "" (vazio) =
+# nenhuma sessão foi oferecida ainda. "aceita" não é um estado: o aceite
+# cria a sessão direto em visualização (ver app/remote.py).
+REMOTE_STATUSES = ("oferecida", "em_visualizacao", "em_controle", "encerrada", "recusada")
+
+REMOTE_TRANSITIONS = {
+    "": {"oferecida"},
+    "oferecida": {"em_visualizacao", "recusada"},
+    "em_visualizacao": {"em_controle", "encerrada"},
+    "em_controle": {"encerrada"},
+    "encerrada": set(),
+    "recusada": set(),
+}
+
+# Eventos da sessão remota, em ordem de acontecimento. "rede"/"reinicio"
+# têm pedido e aprovação separados: aprovar o controle NÃO aprova rede
+# nem reinício (cada um precisa do seu próprio aceite do cliente).
+REMOTE_EVENTS = (
+    "sessao_oferecida",
+    "sessao_recusada",
+    "sessao_aberta",
+    "controle_aprovado",
+    "rede_solicitada",
+    "rede_aprovada",
+    "reinicio_solicitado",
+    "reinicio_aprovado",
+    "sessao_encerrada",
+)
+
+# Ações remotas que pedem aprovação específica separada.
+REMOTE_ACTIONS = ("rede", "reinicio")
+
+# Nome dos eventos de pedido/aprovação por ação. "rede" é feminino
+# (solicitada/aprovada) e "reinicio" é masculino (solicitado/aprovado):
+# não dá para montar com f-string única.
+REMOTE_ACTION_EVENTS = {
+    "rede": ("rede_solicitada", "rede_aprovada"),
+    "reinicio": ("reinicio_solicitado", "reinicio_aprovado"),
+}
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS counters (
     name TEXT PRIMARY KEY,
@@ -99,6 +147,15 @@ CREATE TABLE IF NOT EXISTS messages (
     protocol TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS remote_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    protocol TEXT NOT NULL,
+    session_id TEXT NOT NULL DEFAULT '',
+    event TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 """
 
 # Índices. Criados DEPOIS da migração: bancos antigos ainda não têm as
@@ -108,6 +165,8 @@ CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets (status, created_at);
 CREATE INDEX IF NOT EXISTS idx_tickets_client ON tickets (client_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_number ON messages (customer_number, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_message_id ON tickets (message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_remote_events_protocol ON remote_events (protocol, created_at);
+CREATE INDEX IF NOT EXISTS idx_tickets_session ON tickets (remote_session_id) WHERE remote_session_id IS NOT NULL;
 """
 
 # Colunas acrescentadas depois da v0.7.0 (bancos criados pela PR #6 não
@@ -119,6 +178,8 @@ _MIGRATIONS = [
     ("tickets", "message_id", "TEXT"),
     ("tickets", "customer_name", "TEXT"),
     ("messages", "client_id", "TEXT NOT NULL DEFAULT 'default'"),
+    ("tickets", "remote_session_id", "TEXT"),
+    ("tickets", "remote_status", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -359,6 +420,250 @@ class HandoverStore:
                 (status, stamp, resolved_at, protocol),
             )
         return self.get_ticket(protocol)
+
+    # ------------------------------------------------------------------
+    # Sessão remota (RustDesk) — o adaptador (app/remote.py) fala com
+    # estes métodos; nada aqui toca em rede nem em senha/código.
+    # ------------------------------------------------------------------
+
+    def next_remote_session_id(self, now: datetime | None = None) -> str:
+        """Próximo id de sessão remota do dia (``RS-AAAAMMDD-NNNN``).
+
+        Sequencial e persistido como o protocolo: duas sessões nunca
+        recebem o mesmo id, e a sequência continua depois de reinício.
+        """
+        now = now or datetime.now()
+        key = f"remote-session-{now:%Y%m%d}"
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM counters WHERE name = ?", (key,)).fetchone()
+            value = (row["value"] if row else 0) + 1
+            conn.execute(
+                "INSERT INTO counters (name, value) VALUES (?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+        return f"RS-{now:%Y%m%d}-{value:04d}"
+
+    def _remote_status_of(self, ticket: dict) -> str:
+        """Estado remoto normalizado: None (banco antigo) vira ''."""
+        return ticket.get("remote_status") or ""
+
+    def _set_remote_status(self, protocol: str, status: str, now: datetime | None = None) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tickets SET remote_status = ?, updated_at = ? WHERE protocol = ?",
+                (status, _utcnow_iso(now), protocol),
+            )
+
+    def _record_remote_event(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        protocol: str,
+        session_id: str,
+        event: str,
+        detail: str = "",
+        actor: str = "",
+        stamp: str,
+    ) -> int:
+        if event not in REMOTE_EVENTS:
+            raise ValueError(f"evento remoto inválido: {event!r}")
+        cur = conn.execute(
+            "INSERT INTO remote_events (protocol, session_id, event, detail, actor, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (protocol, session_id, event, detail, actor, stamp),
+        )
+        return cur.lastrowid
+
+    def _change_remote_status(
+        self, ticket: dict, new_status: str, event: str, *, actor: str = "", detail: str = "",
+        session_id: str | None = None, now: datetime | None = None,
+    ) -> dict:
+        """Transição de estado remoto validada + evento registrado.
+
+        Devolve None se o ticket não existe; levanta ValueError se a
+        transição não é permitida (ex.: aprovar controle sem sessão em
+        visualização, encerrar sessão já encerrada).
+        """
+        current = self._remote_status_of(ticket)
+        if new_status not in REMOTE_TRANSITIONS.get(current, set()):
+            raise ValueError(
+                f"transição remota inválida: {current!r} -> {new_status!r}"
+                f" (protocolo {ticket['protocol']})"
+            )
+        stamp = _utcnow_iso(now)
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tickets SET remote_status = ?, updated_at = ? WHERE protocol = ?",
+                (new_status, stamp, ticket["protocol"]),
+            )
+            if session_id is not None:
+                conn.execute(
+                    "UPDATE tickets SET remote_session_id = ? WHERE protocol = ?",
+                    (session_id, ticket["protocol"]),
+                )
+            self._record_remote_event(
+                conn, protocol=ticket["protocol"],
+                session_id=session_id if session_id is not None else (ticket.get("remote_session_id") or ""),
+                event=event, detail=detail, actor=actor, stamp=stamp,
+            )
+        return self.get_ticket(ticket["protocol"])
+
+    def offer_remote_session(self, protocol: str, *, actor: str = "sistema", now: datetime | None = None) -> dict | None:
+        """Oferece a sessão remota no ticket (estado -> ``oferecida``).
+
+        Só uma oferta por ticket: oferecer de novo levanta ValueError.
+        """
+        ticket = self.get_ticket(protocol)
+        if ticket is None:
+            return None
+        return self._change_remote_status(ticket, "oferecida", "sessao_oferecida", actor=actor, now=now)
+
+    def refuse_remote_session(self, protocol: str, *, actor: str = "cliente", now: datetime | None = None) -> dict | None:
+        """Cliente recusou a oferta (estado -> ``recusada``)."""
+        ticket = self.get_ticket(protocol)
+        if ticket is None:
+            return None
+        return self._change_remote_status(ticket, "recusada", "sessao_recusada", actor=actor, now=now)
+
+    def create_remote_session(self, protocol: str, *, actor: str = "cliente", now: datetime | None = None) -> dict | None:
+        """Aceite da oferta: cria a sessão em MODO DE VISUALIZAÇÃO.
+
+        Só a partir de ``oferecida``. A sessão nasce sem controle: o
+        técnico só vê a tela; controlar exige aprovação separada.
+        """
+        ticket = self.get_ticket(protocol)
+        if ticket is None:
+            return None
+        # Valida antes de gerar o id: transição inválida não pode
+        # queimar um número da sequência de sessões.
+        if self._remote_status_of(ticket) != "oferecida":
+            raise ValueError(
+                f"transição remota inválida: {self._remote_status_of(ticket)!r} -> 'em_visualizacao'"
+                f" (protocolo {protocol})"
+            )
+        session_id = self.next_remote_session_id(now)
+        return self._change_remote_status(
+            ticket, "em_visualizacao", "sessao_aberta",
+            actor=actor, session_id=session_id, now=now,
+        )
+
+    def approve_remote_control(self, protocol: str, *, actor: str = "cliente", now: datetime | None = None) -> dict | None:
+        """Aprova o controle de mouse/teclado (estado -> ``em_controle``).
+
+        Só a partir de ``em_visualizacao``. Aprovar o controle NÃO
+        aprova alteração de rede nem reinício (cada um tem seu evento).
+        """
+        ticket = self.get_ticket(protocol)
+        if ticket is None:
+            return None
+        return self._change_remote_status(ticket, "em_controle", "controle_aprovado", actor=actor, now=now)
+
+    def request_remote_action(self, protocol: str, action: str, *, actor: str = "tecnico", detail: str = "", now: datetime | None = None) -> dict | None:
+        """Registra o pedido de uma ação remota (rede ou reinício).
+
+        O pedido não autoriza nada: só o aceite do cliente (ver
+        ``approve_remote_action``) autoriza. Exige sessão ativa.
+        """
+        if action not in REMOTE_ACTIONS:
+            raise ValueError(f"ação remota inválida: {action!r} (esperado um de {REMOTE_ACTIONS})")
+        ticket = self.get_ticket(protocol)
+        if ticket is None:
+            return None
+        if self._remote_status_of(ticket) not in ("em_visualizacao", "em_controle"):
+            raise ValueError(
+                f"sem sessão remota ativa para pedir {action!r} (protocolo {protocol})"
+            )
+        stamp = _utcnow_iso(now)
+        requested_event = REMOTE_ACTION_EVENTS[action][0]
+        with self._connect() as conn:
+            event_id = self._record_remote_event(
+                conn, protocol=protocol, session_id=ticket.get("remote_session_id") or "",
+                event=requested_event, detail=detail, actor=actor, stamp=stamp,
+            )
+        return {"id": event_id, "protocol": protocol, "event": requested_event,
+                "detail": detail, "actor": actor, "created_at": stamp}
+
+    def approve_remote_action(self, protocol: str, action: str, *, actor: str = "cliente", now: datetime | None = None) -> dict | None:
+        """Registra a aprovação do cliente para rede ou reinício.
+
+        Exige sessão ativa. A aprovação é por ação: aprovar o reinício
+        não aprova alteração de rede, e vice-versa.
+        """
+        if action not in REMOTE_ACTIONS:
+            raise ValueError(f"ação remota inválida: {action!r} (esperado um de {REMOTE_ACTIONS})")
+        ticket = self.get_ticket(protocol)
+        if ticket is None:
+            return None
+        if self._remote_status_of(ticket) not in ("em_visualizacao", "em_controle"):
+            raise ValueError(
+                f"sem sessão remota ativa para aprovar {action!r} (protocolo {protocol})"
+            )
+        stamp = _utcnow_iso(now)
+        approved_event = REMOTE_ACTION_EVENTS[action][1]
+        with self._connect() as conn:
+            event_id = self._record_remote_event(
+                conn, protocol=protocol, session_id=ticket.get("remote_session_id") or "",
+                event=approved_event, detail="", actor=actor, stamp=stamp,
+            )
+        return {"id": event_id, "protocol": protocol, "event": approved_event,
+                "detail": "", "actor": actor, "created_at": stamp}
+
+    def end_remote_session(self, protocol: str, *, actor: str = "cliente", reason: str = "", now: datetime | None = None) -> dict | None:
+        """Encerra a sessão (estado -> ``encerrada``). Terminal."""
+        ticket = self.get_ticket(protocol)
+        if ticket is None:
+            return None
+        return self._change_remote_status(
+            ticket, "encerrada", "sessao_encerrada", actor=actor, detail=reason, now=now,
+        )
+
+    def get_remote_events(self, protocol: str) -> list[dict]:
+        """Eventos da sessão remota do ticket, em ordem de acontecimento."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM remote_events WHERE protocol = ? ORDER BY created_at, id",
+                (protocol,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_ticket_by_session_id(self, session_id: str) -> dict | None:
+        """Ticket dono de uma sessão remota (id único por dia)."""
+        if not session_id:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE remote_session_id = ?", (session_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def find_remote_ticket(self, customer_number: str, statuses: tuple[str, ...], client_id: str = "default") -> dict | None:
+        """Ticket mais recente do cliente num dos estados remotos dados.
+
+        Usado pelo chat: "SIM" só aceita uma oferta pendente, "ENCERRAR"
+        só fecha uma sessão ativa — e sempre do chamado mais recente.
+        """
+        if not statuses:
+            return None
+        placeholders = ", ".join("?" for _ in statuses)
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT * FROM tickets WHERE customer_number = ? AND client_id = ?"
+                f" AND remote_status IN ({placeholders})"
+                " ORDER BY created_at DESC, protocol DESC LIMIT 1",
+                (customer_number, client_id, *statuses),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def latest_ticket(self, customer_number: str, client_id: str = "default") -> dict | None:
+        """Ticket mais recente do cliente (qualquer estado)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE customer_number = ? AND client_id = ?"
+                " ORDER BY created_at DESC, protocol DESC LIMIT 1",
+                (customer_number, client_id),
+            ).fetchone()
+        return dict(row) if row else None
 
     def record_message(
         self,

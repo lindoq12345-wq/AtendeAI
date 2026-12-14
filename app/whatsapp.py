@@ -34,6 +34,7 @@ from fastapi import APIRouter, BackgroundTasks, Request
 from app.agents.orchestrator import run_orchestrator
 from app.client_config import is_business_hours, load_client_config, render_text
 from app.handover import get_store, mask_number, reset_store_cache
+from app import remote as remote_module
 from app.identification import IDENTIFICATION_REQUEST, extract_name
 from app.segments import get_segment, requires_identification
 from app.triage import analyze_message
@@ -156,10 +157,37 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
     a identificação pendente; quando o cliente responde com o nome, ele
     é registrado no ticket pendente daquele número (o bot já tem o
     número — esse é o telefone cadastrado). O bot nunca pede CPF no chat.
+
+    Comandos da sessão remota (SIM / NÃO / ENCERRAR / "SIM, AUTORIZO
+    CONTROLE" etc.) são interceptados antes do orquestrador, mas só
+    quando há oferta pendente ou sessão ativa para esse número — um
+    "SIM" solto, sem oferta, segue o fluxo normal do bot.
     """
     now = now or datetime.now()
     config = config or load_client_config()
     client_id = config.get("client_id", "default")
+    # Comandos da sessão remota primeiro: só agem quando há oferta
+    # pendente ou sessão ativa para esse número; um "SIM" solto segue o
+    # fluxo normal. Depois, a identificação do cliente.
+    remote_command = remote_module.handle_remote_command(number, text, client_id=client_id, now=now)
+    if remote_command is not None:
+        reply, protocol, category = remote_command
+        if config.get("welcome_enabled", True) and is_first_contact(number, now):
+            reply = f"{render_text(config, 'welcome')}\n\n{reply}"
+        else:
+            is_first_contact(number, now)
+        # Sem aviso de fora de horário aqui: encerrar/aprovar uma
+        # sessão não é pedido novo, é gestão da sessão em curso.
+        store = get_store()
+        try:
+            store.record_message(customer_number=number, direction="in", text=text,
+                                 category=category, protocol=protocol, client_id=client_id, now=now)
+            store.record_message(customer_number=number, direction="out", text=reply,
+                                 category=category, protocol=protocol, client_id=client_id, now=now)
+        except Exception:  # noqa: BLE001 - histórico é registro, não pode travar a resposta
+            logger.exception("Falha ao registrar histórico da conversa (resposta já montada)")
+        return reply
+
     segment = config["segment"]
     store = get_store()
 
@@ -236,6 +264,13 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
         guidance = result["suggested_reply"]
         if guidance and guidance not in reply:
             reply = f"{guidance}\n\n{reply}"
+        # Guia não resolveu e o problema é no equipamento do cliente:
+        # oferece a sessão remota (só em visualização). Nunca para
+        # fatura/pagamento/cancelamento nem para sintoma de rede externa
+        # (ver app/remote.py). A oferta é registrada uma só vez por
+        # ticket; webhook duplicado não oferece de novo.
+        if protocol and remote_module.maybe_offer_remote(protocol, category, text, now=now):
+            reply = f"{reply}\n\n{remote_module.OFFER_TEXT}"
     else:
         reply = result["suggested_reply"]
 

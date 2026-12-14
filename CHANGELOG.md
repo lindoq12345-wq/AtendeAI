@@ -1,5 +1,31 @@
 # Histórico de versões
 
+## 0.10.0 — Suporte remoto (RustDesk) no chamado
+- Sessão remota dentro do ticket: `remote_session_id` (`RS-AAAAMMDD-NNNN`),
+  `remote_status` (oferecida / em_visualizacao / em_controle / encerrada /
+  recusada) e tabela `remote_events` com hora e autor de cada evento
+  (oferta, aceite, aprovação de controle, pedido/aprovação de rede e
+  reinício, encerramento). Migração leve para bancos da v0.7.0.
+- Quando o guia não resolve um problema no equipamento do cliente, o bot
+  oferece: "Quer que um técnico veja sua tela com você?" — só cria a
+  sessão com o SIM explícito do cliente. Sem oferta para fatura,
+  pagamento, cancelamento ou sintoma de rede externa (LOS vermelha,
+  falha massiva: nada para ver na tela).
+- Adaptador substituível (`app/remote.py`, RustDesk): só registra e
+  organiza a sessão; não conecta em servidor nem executa controle. A
+  conexão real acontece no cliente RustDesk, fora do bot.
+- Segurança: a sessão nasce sempre em visualização; controle de
+  mouse/teclado só com aprovação explícita separada ("SIM, AUTORIZO
+  CONTROLE"); rede e reinício pedem aprovação específica cada um —
+  aprovar o controle NÃO aprova rede nem reinício. Encerrar pelo chat
+  (ENCERRAR) ou no RustDesk. Sem senha permanente, sem acesso
+  desacompanhado; o bot nunca pede senha nem código — o código de uso
+  único do RustDesk vive só no cliente RustDesk, nunca no banco.
+- Novos endpoints (com `X-API-Key`): `POST /suporte/sessao-remota`,
+  `POST /suporte/sessao-remota/{id}/aprovar`,
+  `POST /suporte/sessao-remota/{id}/encerrar` e
+  `GET /suporte/chamado/{protocolo}` (ticket + eventos + histórico).
+
 ## 0.9.0 — Identificação do cliente (regra do call center, 14/12/2026)
 - Regra dada pelo Lindoq: para ser identificado, o cliente precisa do CPF
   OU do telefone cadastrado, COM NOME COMPLETO. No WhatsApp o bot já tem

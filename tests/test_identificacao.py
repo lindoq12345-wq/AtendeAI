@@ -262,4 +262,4 @@ def test_extract_name_regras():
 
 
 def test_orquestrador_versao_0_9_0():
-    assert run_orchestrator("Quero negociar minha fatura", segment=SEGMENT)["version"] == "0.9.0"
+    assert run_orchestrator("Quero negociar minha fatura", segment=SEGMENT)["version"] == "0.10.0"
