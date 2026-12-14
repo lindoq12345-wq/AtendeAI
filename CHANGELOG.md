@@ -1,6 +1,21 @@
 # Histórico de versões
 
 ## 0.11.0 — Diagnóstico estruturado + painel do técnico
+- Endpoints próprios do painel (decisão do Lindoq, 14/12): a página do
+  painel passa a chamar SÓ `/painel/api/*` — `GET /painel/api/fila`
+  (mesma lista de `GET /handover`), `GET /painel/api/ticket/{protocolo}`
+  (mesmo chamado completo de `GET /suporte/chamado/{protocolo}`),
+  `POST /painel/api/ticket/{protocolo}/sessao-remota`,
+  `POST /painel/api/sessao-remota/{id}/aprovar` e
+  `POST /painel/api/sessao-remota/{id}/encerrar` — todos com
+  `require_painel_auth`, então o painel inteiro funciona com a senha
+  do painel, sem a chave de admin. A lógica é compartilhada com a API
+  geral (mesma resposta, mesma validação 404/409); a diferença é só a
+  autenticação. A senha do painel continua NÃO abrindo a API geral
+  (`GET /handover`, `GET /handover/{protocolo}`, `/suporte/*`,
+  `GET /resumo-dia`). Custo: R$ 0 — os endpoints são código dentro do
+  próprio bot (mesmo app, mesmo servidor); nada de serviço externo,
+  hospedagem nova ou gasto novo.
 - Guia no WhatsApp (decisão do Lindoq, 14/12): o guia passa a ser
   acionado também no webhook (`compose_reply`) quando o segmento do
   cliente é `suporte_tecnico` — a triagem caindo numa das 5 categorias
@@ -14,12 +29,9 @@
   (configurar no `.env`, valor diferente da chave; sem ela, só a chave
   de admin abre o painel). A senha do painel abre SÓ o painel: não
   abre `GET /handover`, `GET /handover/{protocolo}`, `/suporte/*` nem
-  `GET /resumo-dia`. Consequência conhecida: a página do painel também
-  chama `/handover` e `/suporte/chamado/{protocolo}` — com a senha do
-  painel essas chamadas respondem 401 e a lista/detalhe não carregam;
-  o dashboard e assumir/resolver funcionam. Se o Lindoq quiser o
-  painel inteiro com a senha separada, o passo é criar endpoints
-  próprios do painel para lista e detalhe.
+  `GET /resumo-dia`. A página do painel chama SÓ os endpoints próprios
+  `/painel/api/*` (fila, detalhe, assumir, resolver e sessão remota),
+  então lista e detalhe carregam com a senha separada.
 - Diagnóstico estruturado (`app/diagnostico.py`, novo): o guia identifica
   equipamento e sintoma, faz no máximo 3 perguntas curtas (uma de cada
   vez, só as que mudam o próximo passo), orienta verificações seguras do

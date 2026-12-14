@@ -97,15 +97,18 @@ def require_painel_auth(
     senha do painel configurada, só a chave de admin abre o painel.
     Sem nenhuma das duas, 401 com ``WWW-Authenticate: Basic``.
 
-    Consequência conhecida: a página do painel também chama
-    ``GET /handover`` e ``GET /suporte/chamado/{protocolo}`` (e as
-    ações de sessão remota) — com a senha do painel, essas chamadas
-    respondem 401 e a lista/detalhe não carregam. Quem entra com a
-    senha do painel vê o dashboard e assume/resolve; a fila completa
-    e o detalhe pedem a chave de admin. Se o Lindoq quiser o painel
-    inteiro com a senha separada, o passo é criar endpoints próprios
-    do painel (``/painel/api/*``) para lista e detalhe — não está
-    nesta versão, por decisão de escopo.
+    Os endpoints próprios do painel (``/painel/api/*``: resumo, fila,
+    detalhe do ticket, assumir, resolver e as ações de sessão remota)
+    usam esta autenticação — é o que a página ``GET /painel`` chama,
+    então o painel inteiro funciona com a senha separada, sem a chave
+    de admin. A senha do painel continua NÃO abrindo a API geral
+    (``GET /handover``, ``GET /handover/{protocolo}``, ``/suporte/*``,
+    ``GET /resumo-dia``): esses exigem a chave de admin, via
+    ``require_admin_key``.
+
+    Custo (decisão do Lindoq): esses endpoints são código dentro do
+    próprio bot — mesmo app, mesmo servidor — e custam R$ 0. Não há
+    serviço externo, hospedagem nova nem gasto novo aqui.
     """
     expected_admin = os.getenv("ATENDEAI_ADMIN_API_KEY") or ""
     if expected_admin:
@@ -198,6 +201,21 @@ def orchestrate(request: MessageRequest):
     return run_orchestrator(request.message, segment=request.segment)
 
 
+def _fila_tickets(
+    status: str | None = None,
+    limit: int = DEFAULT_LIMIT,
+    offset: int = 0,
+) -> dict:
+    """Lista da fila, com paginação. Mesma resposta em ``GET /handover``
+    e em ``GET /painel/api/fila`` — o que muda é só a autenticação
+    (admin na primeira, painel na segunda). Número mascarado e sem
+    nome do cliente na listagem, nas duas (ver ``public_ticket``)."""
+    if status is not None and status not in STATUSES:
+        raise HTTPException(status_code=400, detail=f"status inválido: {status!r} (esperado um de {STATUSES})")
+    tickets, total = get_store().list_tickets(status, limit=limit, offset=offset)
+    return {"count": len(tickets), "total": total, "items": [public_ticket(t) for t in tickets]}
+
+
 @app.get("/handover")
 def handover_list(
     status: str | None = Query(default=None, description="Filtra por status: pendente, em_atendimento ou resolvido"),
@@ -212,10 +230,27 @@ def handover_list(
     fila que o painel da equipe consome. Os números vêm mascarados
     (``55629****1234``); o completo só aparece no detalhe do ticket.
     """
-    if status is not None and status not in STATUSES:
-        raise HTTPException(status_code=400, detail=f"status inválido: {status!r} (esperado um de {STATUSES})")
-    tickets, total = get_store().list_tickets(status, limit=limit, offset=offset)
-    return {"count": len(tickets), "total": total, "items": [public_ticket(t) for t in tickets]}
+    return _fila_tickets(status, limit=limit, offset=offset)
+
+
+def _chamado_detalhe(protocol: str) -> dict:
+    """Chamado completo: ticket, diagnóstico estruturado, eventos da
+    sessão remota e histórico. Mesma resposta em
+    ``GET /suporte/chamado/{protocolo}`` e em
+    ``GET /painel/api/ticket/{protocolo}`` — o que muda é só a
+    autenticação. Aqui o número aparece completo e o nome do cliente
+    também: é o detalhe que o atendente usa para ligar de volta ou
+    abrir o WhatsApp, e só existe autenticado."""
+    store = get_store()
+    ticket = store.get_ticket(protocol)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail=f"ticket não encontrado: {protocol}")
+    return {
+        "ticket": ticket,
+        "diagnostico": diagnostico_publico(ticket),
+        "remote_events": store.get_remote_events(protocol),
+        "messages": store.list_messages(ticket["customer_number"], ticket.get("client_id")),
+    }
 
 
 @app.get("/handover/{protocol}")
@@ -265,6 +300,26 @@ def _sessao_payload(protocol: str) -> dict:
     }
 
 
+def _sessao_remota_criar(protocol: str) -> dict:
+    """Cria a sessão remota de um ticket com oferta pendente.
+
+    Lógica compartilhada por ``POST /suporte/sessao-remota`` (admin) e
+    ``POST /painel/api/ticket/{protocol}/sessao-remota`` (painel).
+    O técnico só cria a sessão quando o cliente já aceitou a oferta
+    (pelo chat, com SIM) — sem oferta, não há sessão. A sessão nasce
+    em visualização; o controle precisa de aprovação separada.
+    """
+    adapter = get_adapter()
+    ticket = get_store().get_ticket(protocol)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail=f"ticket não encontrado: {protocol}")
+    try:
+        adapter.accept(protocol, actor="tecnico")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return _sessao_payload(protocol)
+
+
 @app.post("/suporte/sessao-remota")
 def sessao_remota_criar(request: SessaoRemotaCreate, _admin: None = Depends(require_admin_key)):
     """Cria a sessão remota de um ticket com oferta pendente.
@@ -273,15 +328,30 @@ def sessao_remota_criar(request: SessaoRemotaCreate, _admin: None = Depends(requ
     (pelo chat, com SIM) — sem oferta, não há sessão. A sessão nasce
     em visualização; o controle precisa de aprovação separada.
     """
+    return _sessao_remota_criar(request.protocol)
+
+
+def _sessao_remota_aprovar(session_id: str, tipo: str) -> dict:
+    """Registra uma aprovação que o cliente deu (controle, rede ou reinício).
+
+    Lógica compartilhada por ``POST /suporte/sessao-remota/{id}/aprovar``
+    (admin) e ``POST /painel/api/sessao-remota/{id}/aprovar`` (painel).
+    Cada tipo é independente: aprovar o controle NÃO aprova rede nem
+    reinício. A aprovação é do cliente — o técnico registra aqui o que
+    o cliente autorizou, no chat ou por voz durante a sessão.
+    """
     adapter = get_adapter()
-    ticket = get_store().get_ticket(request.protocol)
+    ticket = get_store().find_ticket_by_session_id(session_id)
     if ticket is None:
-        raise HTTPException(status_code=404, detail=f"ticket não encontrado: {request.protocol}")
+        raise HTTPException(status_code=404, detail=f"sessão remota não encontrada: {session_id}")
     try:
-        adapter.accept(request.protocol, actor="tecnico")
+        if tipo == "controle":
+            adapter.approve_control(ticket["protocol"], actor="tecnico")
+        else:
+            adapter.approve_action(ticket["protocol"], tipo, actor="tecnico")
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    return _sessao_payload(request.protocol)
+    return _sessao_payload(ticket["protocol"])
 
 
 @app.post("/suporte/sessao-remota/{session_id}/aprovar")
@@ -292,15 +362,21 @@ def sessao_remota_aprovar(session_id: str, request: SessaoRemotaAprovar, _admin:
     reinício. A aprovação é do cliente — o técnico registra aqui o que
     o cliente autorizou, no chat ou por voz durante a sessão.
     """
+    return _sessao_remota_aprovar(session_id, request.tipo)
+
+
+def _sessao_remota_encerrar(session_id: str, motivo: str) -> dict:
+    """Encerra a sessão remota. Terminal: sem sessão, sem acesso.
+
+    Lógica compartilhada por ``POST /suporte/sessao-remota/{id}/encerrar``
+    (admin) e ``POST /painel/api/sessao-remota/{id}/encerrar`` (painel).
+    """
     adapter = get_adapter()
     ticket = get_store().find_ticket_by_session_id(session_id)
     if ticket is None:
         raise HTTPException(status_code=404, detail=f"sessão remota não encontrada: {session_id}")
     try:
-        if request.tipo == "controle":
-            adapter.approve_control(ticket["protocol"], actor="tecnico")
-        else:
-            adapter.approve_action(ticket["protocol"], request.tipo, actor="tecnico")
+        adapter.end(ticket["protocol"], actor="tecnico", reason=motivo or "encerrado pelo técnico")
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     return _sessao_payload(ticket["protocol"])
@@ -309,15 +385,7 @@ def sessao_remota_aprovar(session_id: str, request: SessaoRemotaAprovar, _admin:
 @app.post("/suporte/sessao-remota/{session_id}/encerrar")
 def sessao_remota_encerrar(session_id: str, request: SessaoRemotaEncerrar, _admin: None = Depends(require_admin_key)):
     """Encerra a sessão remota. Terminal: sem sessão, sem acesso."""
-    adapter = get_adapter()
-    ticket = get_store().find_ticket_by_session_id(session_id)
-    if ticket is None:
-        raise HTTPException(status_code=404, detail=f"sessão remota não encontrada: {session_id}")
-    try:
-        adapter.end(ticket["protocol"], actor="tecnico", reason=request.motivo or "encerrado pelo técnico")
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    return _sessao_payload(ticket["protocol"])
+    return _sessao_remota_encerrar(session_id, request.motivo)
 
 
 @app.get("/suporte/chamado/{protocol}")
@@ -330,16 +398,7 @@ def suporte_chamado(protocol: str, _admin: None = Depends(require_admin_key)):
     perguntas e respostas, o que já foi tentado, o diagnóstico e tudo
     que já aconteceu na sessão remota, com hora e autor.
     """
-    store = get_store()
-    ticket = store.get_ticket(protocol)
-    if ticket is None:
-        raise HTTPException(status_code=404, detail=f"ticket não encontrado: {protocol}")
-    return {
-        "ticket": ticket,
-        "diagnostico": diagnostico_publico(ticket),
-        "remote_events": store.get_remote_events(protocol),
-        "messages": store.list_messages(ticket["customer_number"], ticket.get("client_id")),
-    }
+    return _chamado_detalhe(protocol)
 
 
 # ----------------------------------------------------------------------
@@ -406,14 +465,19 @@ def resumo_dia(data: str | None = Query(default=None, description="Dia (AAAA-MM-
 # Auth com a chave de admin como senha, ou com a senha própria do
 # painel (ATENDEAI_PAINEL_SENHA) — ver require_painel_auth. A senha do
 # painel abre só o painel (GET /painel e /painel/api/*); a página
-# também chama a API que já existe (GET /handover,
-# GET /suporte/chamado/{protocolo}, ações de sessão) — o navegador
-# reenvia as credenciais Basic sozinho, por ser mesma origem, e essas
-# chamadas pedem a chave de admin. Notificação: polling a cada 15s +
-# alerta visual e sonoro quando chega um chamado novo ou uma sessão
-# remota é aceita. Sem push de WhatsApp (só com a API oficial da
-# Meta/CNPJ, passo futuro) e sem e-mail — decisão documentada no
-# CHANGELOG da v0.11.0.
+# chama SÓ os endpoints próprios do painel (/painel/api/*) — o
+# navegador reenvia as credenciais Basic sozinho, por ser mesma
+# origem, e a senha do painel abre todos eles. A API geral
+# (GET /handover, /suporte/*, GET /resumo-dia) continua exigindo a
+# chave de admin e a página NÃO a chama mais. Notificação: polling a
+# cada 15s + alerta visual e sonoro quando chega um chamado novo ou
+# uma sessão remota é aceita. Sem push de WhatsApp (só com a API
+# oficial da Meta/CNPJ, passo futuro) e sem e-mail — decisão
+# documentada no CHANGELOG da v0.11.0.
+#
+# Custo (decisão do Lindoq): os endpoints /painel/api/* são código
+# dentro do próprio bot — mesmo app, mesmo servidor — e custam R$ 0.
+# Não há serviço externo nem hospedagem nova aqui.
 # ----------------------------------------------------------------------
 
 _PAINEL_HTML = (Path(__file__).resolve().parent / "painel.html").read_text(encoding="utf-8")
@@ -506,3 +570,51 @@ def painel_assumir(protocol: str, _admin: None = Depends(require_painel_auth)):
 def painel_resolver(protocol: str, _admin: None = Depends(require_painel_auth)):
     """Técnico marca o chamado como resolvido."""
     return _painel_mudar_status(protocol, "resolvido", "resolvido")
+
+
+@app.get("/painel/api/fila")
+def painel_fila(
+    status: str | None = Query(default=None, description="Filtra por status: pendente, em_atendimento ou resolvido"),
+    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT, description="Itens por página (máx. 100)"),
+    offset: int = Query(default=0, ge=0, description="Itens a pular (paginação)"),
+    _admin: None = Depends(require_painel_auth),
+):
+    """Fila do painel: a mesma lista de ``GET /handover``, mas com a
+    autenticação do painel (``require_painel_auth``) — é o que a página
+    lê, então a lista carrega também com a senha do painel, sem a
+    chave de admin. Número mascarado e sem nome do cliente, como na
+    API geral (ver ``_fila_tickets``)."""
+    return _fila_tickets(status, limit=limit, offset=offset)
+
+
+@app.get("/painel/api/ticket/{protocol}")
+def painel_ticket(protocol: str, _admin: None = Depends(require_painel_auth)):
+    """Detalhe do ticket no painel: o mesmo chamado completo de
+    ``GET /suporte/chamado/{protocolo}``, mas com a autenticação do
+    painel — é o que a página abre ao clicar num item da fila. Número
+    completo e nome do cliente só aqui, autenticado (ver
+    ``_chamado_detalhe``)."""
+    return _chamado_detalhe(protocol)
+
+
+@app.post("/painel/api/ticket/{protocol}/sessao-remota")
+def painel_sessao_remota_criar(protocol: str, _admin: None = Depends(require_painel_auth)):
+    """Cria a sessão remota a partir do painel (mesma regra de
+    ``POST /suporte/sessao-remota``: só com oferta pendente; a sessão
+    nasce em visualização)."""
+    return _sessao_remota_criar(protocol)
+
+
+@app.post("/painel/api/sessao-remota/{session_id}/aprovar")
+def painel_sessao_remota_aprovar(session_id: str, request: SessaoRemotaAprovar, _admin: None = Depends(require_painel_auth)):
+    """Registra no painel uma aprovação que o cliente deu (controle,
+    rede ou reinício) — mesma regra de
+    ``POST /suporte/sessao-remota/{id}/aprovar``."""
+    return _sessao_remota_aprovar(session_id, request.tipo)
+
+
+@app.post("/painel/api/sessao-remota/{session_id}/encerrar")
+def painel_sessao_remota_encerrar(session_id: str, request: SessaoRemotaEncerrar, _admin: None = Depends(require_painel_auth)):
+    """Encerra a sessão remota a partir do painel — mesma regra de
+    ``POST /suporte/sessao-remota/{id}/encerrar``."""
+    return _sessao_remota_encerrar(session_id, request.motivo)

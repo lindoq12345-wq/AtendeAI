@@ -43,7 +43,10 @@
 <div id="alerta" hidden></div>
 
 <!-- Dashboard: o resumo vem primeiro, depois a lista. Números grandes,
-     legíveis no celular de relance. Fonte: GET /painel/api/resumo. -->
+     legíveis no celular de relance. Fonte: GET /painel/api/resumo.
+     A fila e o detalhe também vêm dos endpoints próprios do painel
+     (/painel/api/*), então tudo carrega com a senha do painel, sem a
+     chave de admin. -->
 <section id="dashboard" aria-label="Resumo">
   <div class="card destaque"><div class="num" id="num-abertos">–</div><div class="rotulo">abertos / aguardando técnico</div></div>
   <div class="card"><div class="num" id="num-guia">–</div><div class="rotulo">resolvidos pelo guia (hoje)</div></div>
@@ -125,7 +128,7 @@ async function carregar() {
       urg.appendChild(li);
     });
 
-    const fila = await (await fetch('/handover?limit=100')).json();
+    const fila = await (await fetch('/painel/api/fila?limit=100')).json();
     const lista = document.getElementById('fila');
     lista.innerHTML = fila.items.length ? '' : '<li class="muted">Fila vazia.</li>';
     fila.items.forEach(function (t) {
@@ -168,7 +171,7 @@ async function acao(url, corpo, depois) {
 }
 
 async function abrirDetalhe(protocol) {
-  const dados = await (await fetch('/suporte/chamado/' + encodeURIComponent(protocol))).json();
+  const dados = await (await fetch('/painel/api/ticket/' + encodeURIComponent(protocol))).json();
   const t = dados.ticket;
   const d = dados.diagnostico || {};
   const el = document.getElementById('detalhe');
@@ -221,17 +224,17 @@ async function abrirDetalhe(protocol) {
     acao('/painel/api/ticket/' + encodeURIComponent(protocol) + '/resolver', {}, function () { carregar(); abrirDetalhe(protocol); });
   });
   document.getElementById('btn-sessao').addEventListener('click', function () {
-    acao('/suporte/sessao-remota', {protocol: protocol}, function () { carregar(); abrirDetalhe(protocol); });
+    acao('/painel/api/ticket/' + encodeURIComponent(protocol) + '/sessao-remota', {}, function () { carregar(); abrirDetalhe(protocol); });
   });
   document.getElementById('btn-controle').addEventListener('click', function () {
     const sid = t.remote_session_id || '';
     if (!sid) { alert('Sem sessão remota neste chamado.'); return; }
-    acao('/suporte/sessao-remota/' + encodeURIComponent(sid) + '/aprovar', {tipo: 'controle'}, function () { carregar(); abrirDetalhe(protocol); });
+    acao('/painel/api/sessao-remota/' + encodeURIComponent(sid) + '/aprovar', {tipo: 'controle'}, function () { carregar(); abrirDetalhe(protocol); });
   });
   document.getElementById('btn-encerrar').addEventListener('click', function () {
     const sid = t.remote_session_id || '';
     if (!sid) { alert('Sem sessão remota neste chamado.'); return; }
-    acao('/suporte/sessao-remota/' + encodeURIComponent(sid) + '/encerrar', {motivo: 'encerrado pelo técnico no painel'}, function () { carregar(); abrirDetalhe(protocol); });
+    acao('/painel/api/sessao-remota/' + encodeURIComponent(sid) + '/encerrar', {motivo: 'encerrado pelo técnico no painel'}, function () { carregar(); abrirDetalhe(protocol); });
   });
 }
 
