@@ -1,5 +1,53 @@
 # Histórico de versões
 
+## 0.11.0 — Diagnóstico estruturado + painel do técnico
+- Diagnóstico estruturado (`app/diagnostico.py`, novo): o guia identifica
+  equipamento e sintoma, faz no máximo 3 perguntas curtas (uma de cada
+  vez, só as que mudam o próximo passo), orienta verificações seguras do
+  mais simples ao mais invasivo e registra tudo no chamado. O diálogo tem
+  memória: a 2ª mensagem não repete a pergunta 1. Se resolve, fecha o
+  chamado como resolvido pelo guia, com o passo que resolveu; se não
+  resolve, encaminha ao técnico com o diagnóstico organizado. Regras
+  determinísticas (não LLM). Os 3 fluxos do MVP (impressora offline,
+  Wi-Fi sem internet, webcam não reconhecida) e os 5 grupos da seção 2.2
+  (computador, celular, impressora/scanner, rede, periféricos) têm
+  roteiro; fora do MVP (servidor, AD, recuperação de dados, vírus,
+  troca de peça) vai direto ao técnico, sem promessa.
+- Chamado estendido: campos novos no ticket (`equipamento`, `modelo`,
+  `sintoma`, `perguntas_respostas`, `verificacoes_tentadas`,
+  `diagnostico`, `acoes_remotas`, `suporte_status` — aberto /
+  aguardando_tecnico / em_atendimento / resolvido / encerrado — mais
+  `resolucao` e `passo_resolucao`), com migração leve para bancos da
+  v0.10.0. `GET /handover` inclui os chamados de suporte com equipamento
+  e diagnóstico; `acoes_remotas` espelha os eventos da sessão remota.
+- Novos endpoints: `POST /suporte/iniciar`, `POST /suporte/responder`
+  (diálogo do guia) e `GET /resumo-dia` (lado pessoal, autenticado).
+  `GET /suporte/chamado/{protocolo}` agora devolve o diagnóstico
+  estruturado junto. Novo segmento `suporte_tecnico` na triagem.
+- Painel do técnico (`GET /painel`, `app/painel.html`): página servida
+  pelo próprio app, sem dependência nova e sem hospedagem nova. O
+  dashboard vem primeiro, antes da lista: abertos/aguardando técnico,
+  resolvidos pelo guia (hoje), sessões remotas ativas e total do dia,
+  em números grandes, legíveis no celular de relance — depois os casos
+  mais urgentes e a fila. Regra de urgência (documentada em
+  `app/main.py`): categoria sensível primeiro, mais antigo primeiro.
+  Detalhe do ticket com mensagens, diagnóstico e eventos da sessão;
+  ações: assumir, resolver, criar sessão, aprovar controle, encerrar.
+- Autenticação do painel: HTTP Basic Auth com a chave de admin como
+  senha (o navegador pede, guarda e reenvia sozinho; a chave nunca
+  aparece no HTML/JS). A API aceita `X-API-Key` ou Basic com a mesma
+  chave — nada muda para quem já usa a chave no cabeçalho.
+- Notificação: o painel atualiza sozinho a cada 15s (polling) e mostra
+  alerta visual e sonoro quando chega um chamado novo ou uma sessão
+  remota é aceita (o som precisa de um toque no botão "Som", por regra
+  do navegador). Decisão documentada: sem push de WhatsApp (só com a
+  API oficial da Meta/CNPJ, passo futuro) e sem e-mail — o painel é o
+  canal de notificação.
+- Segurança mantida: o guia nunca pede CPF/senha, nunca promete valor,
+  desconto ou prazo e nunca orienta abrir o equipamento, mexer em
+  fiação interna, baixar programa ou digitar senha — conferido por
+  testes em todos os fluxos.
+
 ## 0.10.0 — Suporte remoto (RustDesk) no chamado
 - Sessão remota dentro do ticket: `remote_session_id` (`RS-AAAAMMDD-NNNN`),
   `remote_status` (oferecida / em_visualizacao / em_controle / encerrada /

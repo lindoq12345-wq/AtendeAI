@@ -57,9 +57,10 @@ houver hospedagem, troca só esta camada: a API e o WhatsApp falam com
 as funções daqui, não com o SQLite diretamente.
 """
 
+import json
 import os
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "atendeai.db"
@@ -76,6 +77,21 @@ ALLOWED_TRANSITIONS = {
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
+
+# Status do diagnóstico de suporte (v0.11.0). É o ciclo do guia, não o
+# da fila: um chamado pode estar "aguardando_tecnico" no suporte e
+# "pendente" na fila ao mesmo tempo. "resolvido" aqui pode ser pelo guia
+# (resolucao='guia') ou pelo técnico (resolucao='tecnico').
+SUPORTE_STATUSES = ("aberto", "aguardando_tecnico", "em_atendimento", "resolvido", "encerrado")
+
+SUPORTE_TRANSITIONS = {
+    "": {"aberto"},
+    "aberto": {"aberto", "aguardando_tecnico", "resolvido", "encerrado"},
+    "aguardando_tecnico": {"aguardando_tecnico", "em_atendimento", "resolvido", "encerrado"},
+    "em_atendimento": {"em_atendimento", "resolvido", "encerrado"},
+    "resolvido": {"resolvido", "encerrado"},
+    "encerrado": set(),
+}
 
 # Sessão remota (RustDesk): estados possíveis do ticket. "" (vazio) =
 # nenhuma sessão foi oferecida ainda. "aceita" não é um estado: o aceite
@@ -135,7 +151,22 @@ CREATE TABLE IF NOT EXISTS tickets (
     status TEXT NOT NULL DEFAULT 'pendente',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    resolved_at TEXT
+    resolved_at TEXT,
+    -- Diagnóstico estruturado (v0.11.0): equipamento, modelo, sintoma,
+    -- perguntas/respostas e verificações em JSON, diagnóstico final,
+    -- ações remotas (espelho de remote_events) e status do suporte
+    -- (aberto / aguardando_tecnico / em_atendimento / resolvido /
+    -- encerrado — separado do status da fila, que não muda).
+    equipamento TEXT NOT NULL DEFAULT '',
+    modelo TEXT NOT NULL DEFAULT '',
+    sintoma TEXT NOT NULL DEFAULT '',
+    perguntas_respostas TEXT NOT NULL DEFAULT '[]',
+    verificacoes_tentadas TEXT NOT NULL DEFAULT '[]',
+    diagnostico TEXT NOT NULL DEFAULT '',
+    acoes_remotas TEXT NOT NULL DEFAULT '[]',
+    suporte_status TEXT NOT NULL DEFAULT '',
+    resolucao TEXT NOT NULL DEFAULT '',
+    passo_resolucao TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,6 +211,18 @@ _MIGRATIONS = [
     ("messages", "client_id", "TEXT NOT NULL DEFAULT 'default'"),
     ("tickets", "remote_session_id", "TEXT"),
     ("tickets", "remote_status", "TEXT NOT NULL DEFAULT ''"),
+    # Diagnóstico estruturado (v0.11.0): bancos da v0.10.0 ou anteriores
+    # ganham as colunas sem perder tickets.
+    ("tickets", "equipamento", "TEXT NOT NULL DEFAULT ''"),
+    ("tickets", "modelo", "TEXT NOT NULL DEFAULT ''"),
+    ("tickets", "sintoma", "TEXT NOT NULL DEFAULT ''"),
+    ("tickets", "perguntas_respostas", "TEXT NOT NULL DEFAULT '[]'"),
+    ("tickets", "verificacoes_tentadas", "TEXT NOT NULL DEFAULT '[]'"),
+    ("tickets", "diagnostico", "TEXT NOT NULL DEFAULT ''"),
+    ("tickets", "acoes_remotas", "TEXT NOT NULL DEFAULT '[]'"),
+    ("tickets", "suporte_status", "TEXT NOT NULL DEFAULT ''"),
+    ("tickets", "resolucao", "TEXT NOT NULL DEFAULT ''"),
+    ("tickets", "passo_resolucao", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -204,11 +247,45 @@ def public_ticket(ticket: dict) -> dict:
 
     O nome completo é dado pessoal: nunca aparece na listagem — só no
     detalhe do ticket, que exige a chave de admin (``X-API-Key``).
+    Os campos JSON do diagnóstico vêm como lista/dicionário, não como
+    texto, para o painel ler sem parsear.
     """
     masked = dict(ticket)
     masked["customer_number"] = mask_number(ticket["customer_number"])
     masked.pop("customer_name", None)
+    for field in ("perguntas_respostas", "verificacoes_tentadas", "acoes_remotas"):
+        raw = masked.get(field)
+        if isinstance(raw, str):
+            try:
+                masked[field] = json.loads(raw)
+            except ValueError:
+                masked[field] = []
     return masked
+
+
+def diagnostico_publico(ticket: dict) -> dict:
+    """Diagnóstico estruturado do ticket, com os JSON já parseados.
+
+    É o que ``GET /suporte/chamado/{protocolo}`` devolve em "diagnostico".
+    ``acoes_remotas`` é o espelho dos eventos da sessão (ver
+    ``_sync_acoes_remotas``): o técnico vê tudo num só lugar.
+    """
+    out = {}
+    for field in ("equipamento", "modelo", "sintoma", "diagnostico",
+                  "suporte_status", "resolucao", "passo_resolucao"):
+        out[field] = ticket.get(field) or ""
+    for field in ("perguntas_respostas", "verificacoes_tentadas", "acoes_remotas"):
+        raw = ticket.get(field)
+        if isinstance(raw, str):
+            try:
+                out[field] = json.loads(raw)
+            except ValueError:
+                out[field] = []
+        elif isinstance(raw, list):
+            out[field] = raw
+        else:
+            out[field] = []
+    return out
 
 
 def identification_status(ticket: dict | None) -> str:
@@ -400,6 +477,117 @@ class HandoverStore:
             ).fetchall()
         return [dict(row) for row in rows], total
 
+    # ------------------------------------------------------------------
+    # Diagnóstico estruturado (v0.11.0) — app/diagnostico.py fala com
+    # estes métodos; nada aqui decide o próximo passo do guia.
+    # ------------------------------------------------------------------
+
+    _DIAGNOSTICO_FIELDS = (
+        "equipamento", "modelo", "sintoma", "perguntas_respostas",
+        "verificacoes_tentadas", "diagnostico", "acoes_remotas",
+        "suporte_status", "resolucao", "passo_resolucao",
+    )
+    _DIAGNOSTICO_JSON_FIELDS = ("perguntas_respostas", "verificacoes_tentadas", "acoes_remotas")
+
+    def set_diagnostico(self, protocol: str, *, now: datetime | None = None, **campos) -> dict | None:
+        """Atualiza os campos do diagnóstico do ticket.
+
+        Listas (perguntas/respostas, verificações, ações remotas) são
+        guardadas como JSON; o resto, como texto. Campos não passados
+        não mudam. Devolve o ticket atualizado (ou None se não existe).
+        """
+        unknown = set(campos) - set(self._DIAGNOSTICO_FIELDS)
+        if unknown:
+            raise ValueError(f"campo de diagnóstico inválido: {sorted(unknown)}")
+        if self.get_ticket(protocol) is None:
+            return None
+        sets = []
+        params: list = []
+        for field, value in campos.items():
+            if field in self._DIAGNOSTICO_JSON_FIELDS:
+                value = json.dumps(value, ensure_ascii=False)
+            sets.append(f"{field} = ?")
+            params.append(value)
+        sets.append("updated_at = ?")
+        params.append(_utcnow_iso(now))
+        params.append(protocol)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE tickets SET {', '.join(sets)} WHERE protocol = ?", params)
+        return self.get_ticket(protocol)
+
+    def get_diagnostico(self, protocol: str) -> dict | None:
+        """Diagnóstico estruturado do ticket (JSON parseado) ou None."""
+        ticket = self.get_ticket(protocol)
+        if ticket is None:
+            return None
+        return diagnostico_publico(ticket)
+
+    def update_suporte_status(self, protocol: str, status: str, now: datetime | None = None) -> dict | None:
+        """Muda o status do suporte, validando a transição (não volta para trás)."""
+        if status not in SUPORTE_STATUSES:
+            raise ValueError(f"status de suporte inválido: {status!r} (esperado um de {SUPORTE_STATUSES})")
+        current = self.get_ticket(protocol)
+        if current is None:
+            return None
+        current_status = current.get("suporte_status") or ""
+        if status not in SUPORTE_TRANSITIONS.get(current_status, set()):
+            raise ValueError(
+                f"transição de suporte inválida: {current_status!r} -> {status!r}"
+            )
+        return self.set_diagnostico(protocol, suporte_status=status, now=now)
+
+    def find_active_diagnostico(self, customer_number: str, client_id: str = "default") -> dict | None:
+        """Chamado de suporte em andamento deste número (guia ativo).
+
+        Só ``suporte_status='aberto'``: com o chamado já na fila do
+        técnico (``aguardando_tecnico``/``em_atendimento``), o diálogo
+        não continua — o técnico assume de onde o guia parou.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE customer_number = ? AND client_id = ?"
+                " AND suporte_status IN ('aberto', 'aguardando_tecnico', 'em_atendimento')"
+                " ORDER BY created_at DESC, protocol DESC LIMIT 1",
+                (customer_number, client_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def resumo_dia(self, day: date | None = None) -> dict:
+        """Resumo do dia do dono (lado pessoal, só leitura).
+
+        Conta os tickets criados no dia: abertos na fila, aguardando
+        técnico, resolvidos pelo guia (sem técnico), em atendimento,
+        resolvidos e sessões remotas ativas — com os protocolos de quem
+        espera, para o dono abrir e assumir.
+        """
+        day = day or date.today()
+        prefix = day.isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM tickets WHERE substr(created_at, 1, 10) = ?",
+                (prefix,),
+            ).fetchall()
+        tickets = [dict(row) for row in rows]
+        aguardando = [t for t in tickets if (t.get("suporte_status") or "") == "aguardando_tecnico"]
+        return {
+            "data": prefix,
+            "total": len(tickets),
+            "abertos": sum(1 for t in tickets if t["status"] == "pendente"),
+            "aguardando_tecnico": len(aguardando),
+            "resolvidos_pelo_guia": sum(
+                1 for t in tickets
+                if (t.get("suporte_status") or "") == "resolvido" and (t.get("resolucao") or "") == "guia"
+            ),
+            "em_atendimento": sum(1 for t in tickets if t["status"] == "em_atendimento"),
+            "resolvidos": sum(1 for t in tickets if t["status"] == "resolvido"),
+            "sessoes_remotas_ativas": sum(
+                1 for t in tickets
+                if (t.get("remote_status") or "") in ("em_visualizacao", "em_controle")
+            ),
+            "protocolos_aguardando_tecnico": [t["protocol"] for t in aguardando],
+            "protocolos_abertos": [t["protocol"] for t in tickets if t["status"] == "pendente"],
+        }
+
     def update_status(self, protocol: str, status: str, now: datetime | None = None) -> dict | None:
         """Muda o status, validando a transição (não volta para trás)."""
         if status not in STATUSES:
@@ -475,6 +663,27 @@ class HandoverStore:
         )
         return cur.lastrowid
 
+    def _sync_acoes_remotas(self, conn: sqlite3.Connection, protocol: str) -> None:
+        """Espelha os eventos da sessão remota na coluna ``acoes_remotas``.
+
+        O chamado carrega as ações remotas junto com o diagnóstico, sem
+        o painel precisar juntar duas fontes. Só eventos — nunca código
+        ou senha (esses nunca entram no banco).
+        """
+        rows = conn.execute(
+            "SELECT event, detail, actor, created_at FROM remote_events"
+            " WHERE protocol = ? ORDER BY created_at, id",
+            (protocol,),
+        ).fetchall()
+        events = [
+            {"event": row["event"], "detail": row["detail"], "actor": row["actor"], "created_at": row["created_at"]}
+            for row in rows
+        ]
+        conn.execute(
+            "UPDATE tickets SET acoes_remotas = ? WHERE protocol = ?",
+            (json.dumps(events, ensure_ascii=False), protocol),
+        )
+
     def _change_remote_status(
         self, ticket: dict, new_status: str, event: str, *, actor: str = "", detail: str = "",
         session_id: str | None = None, now: datetime | None = None,
@@ -507,6 +716,7 @@ class HandoverStore:
                 session_id=session_id if session_id is not None else (ticket.get("remote_session_id") or ""),
                 event=event, detail=detail, actor=actor, stamp=stamp,
             )
+            self._sync_acoes_remotas(conn, ticket["protocol"])
         return self.get_ticket(ticket["protocol"])
 
     def offer_remote_session(self, protocol: str, *, actor: str = "sistema", now: datetime | None = None) -> dict | None:
@@ -581,6 +791,7 @@ class HandoverStore:
                 conn, protocol=protocol, session_id=ticket.get("remote_session_id") or "",
                 event=requested_event, detail=detail, actor=actor, stamp=stamp,
             )
+            self._sync_acoes_remotas(conn, protocol)
         return {"id": event_id, "protocol": protocol, "event": requested_event,
                 "detail": detail, "actor": actor, "created_at": stamp}
 
@@ -606,6 +817,7 @@ class HandoverStore:
                 conn, protocol=protocol, session_id=ticket.get("remote_session_id") or "",
                 event=approved_event, detail="", actor=actor, stamp=stamp,
             )
+            self._sync_acoes_remotas(conn, protocol)
         return {"id": event_id, "protocol": protocol, "event": approved_event,
                 "detail": "", "actor": actor, "created_at": stamp}
 

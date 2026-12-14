@@ -1,23 +1,48 @@
+import base64
 import os
 import secrets
+from datetime import date
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from typing import Literal
 
+from app import diagnostico as diagnostico_module
 from app.agents.orchestrator import run_orchestrator
 from app.assistant import assist_message
 from app.client_config import load_client_config
 from app.faq import search_faq
-from app.handover import DEFAULT_LIMIT, MAX_LIMIT, STATUSES, get_store, public_ticket
+from app.handover import DEFAULT_LIMIT, MAX_LIMIT, STATUSES, diagnostico_publico, get_store, public_ticket
 from app.remote import get_adapter
 from app.schemas import OrchestrationResponse
+from app.segments import SEGMENTS
 from app.triage import analyze_message
 from app.whatsapp import router as whatsapp_router
 
 
-def require_admin_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
+def _basic_password(authorization: str | None) -> str | None:
+    """Senha do HTTP Basic Auth (``Authorization: Basic base64(usuário:senha)``).
+
+    O usuário é ignorado — a senha é a chave de admin. Devolve None
+    quando não há Basic Auth no cabeçalho.
+    """
+    if not authorization or not authorization.startswith("Basic "):
+        return None
+    try:
+        decoded = base64.b64decode(authorization[6:]).decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 - cabeçalho inválido não é auth válida
+        return None
+    _, _, password = decoded.partition(":")
+    return password or None
+
+
+def require_admin_key(
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> None:
     """Protege a fila de transbordo: só quem tem a chave de admin vê
     número e mensagem de cliente.
 
@@ -25,15 +50,32 @@ def require_admin_key(x_api_key: str | None = Header(default=None, alias="X-API-
     ``.env.example``). Sem chave configurada, a fila responde 401 —
     fechada por padrão, nunca aberta por esquecimento. Comparação em
     tempo constante para não vazar a chave por timing.
+
+    Duas formas de apresentar a chave (a mesma chave, sem segredo novo):
+    ``X-API-Key`` (API, scripts, testes) ou HTTP Basic Auth com a chave
+    como senha (o navegador — é o que o painel ``GET /painel`` usa: o
+    navegador pede usuário/senha, guarda as credenciais da origem e as
+    reenvia sozinho nas chamadas à API. A chave nunca aparece no
+    HTML/JS servido). Sem nenhuma das duas, 401 com ``WWW-Authenticate:
+    Basic`` — é o que faz o navegador abrir a janela de login.
     """
     expected = os.getenv("ATENDEAI_ADMIN_API_KEY") or ""
-    if not expected or not x_api_key or not secrets.compare_digest(x_api_key, expected):
-        raise HTTPException(status_code=401, detail="chave de admin inválida ou ausente")
+    if expected:
+        if x_api_key and secrets.compare_digest(x_api_key, expected):
+            return
+        password = _basic_password(authorization)
+        if password and secrets.compare_digest(password, expected):
+            return
+    raise HTTPException(
+        status_code=401,
+        detail="chave de admin inválida ou ausente",
+        headers={"WWW-Authenticate": 'Basic realm="AtendeAI"'},
+    )
 
 app = FastAPI(
     title="AtendeAI",
     description="Assistente de atendimento para classificar solicitações e consultar perguntas frequentes.",
-    version="0.10.0",
+    version="0.11.0",
 )
 
 # CORS só para o teste local da página de demonstração do BravaCode
@@ -61,7 +103,7 @@ class MessageRequest(BaseModel):
 def home():
     return {
         "project": "AtendeAI",
-        "version": "0.10.0",
+        "version": "0.11.0",
         "message": "API de atendimento está funcionando.",
     }
 
@@ -225,11 +267,13 @@ def sessao_remota_encerrar(session_id: str, request: SessaoRemotaEncerrar, _admi
 
 @app.get("/suporte/chamado/{protocol}")
 def suporte_chamado(protocol: str, _admin: None = Depends(require_admin_key)):
-    """Chamado completo: ticket, eventos da sessão remota e histórico.
+    """Chamado completo: ticket, diagnóstico estruturado, eventos da
+    sessão remota e histórico.
 
-    Exige ``X-API-Key``. É o que o técnico vê ao assumir um chamado:
-    equipamento/sintoma na mensagem, diagnóstico no motivo da revisão
-    e tudo que já aconteceu na sessão remota, com hora e autor.
+    Exige ``X-API-Key`` ou Basic Auth (ver ``require_admin_key``). É o
+    que o técnico vê ao assumir um chamado: equipamento/sintoma, as
+    perguntas e respostas, o que já foi tentado, o diagnóstico e tudo
+    que já aconteceu na sessão remota, com hora e autor.
     """
     store = get_store()
     ticket = store.get_ticket(protocol)
@@ -237,6 +281,170 @@ def suporte_chamado(protocol: str, _admin: None = Depends(require_admin_key)):
         raise HTTPException(status_code=404, detail=f"ticket não encontrado: {protocol}")
     return {
         "ticket": ticket,
+        "diagnostico": diagnostico_publico(ticket),
         "remote_events": store.get_remote_events(protocol),
         "messages": store.list_messages(ticket["customer_number"], ticket.get("client_id")),
     }
+
+
+# ----------------------------------------------------------------------
+# Diagnóstico estruturado (guia de suporte) — diálogo por endpoints.
+# Sem auth (mesma fronteira de confiança do webhook do WhatsApp: o
+# número de quem escreve é a identidade; nada aqui devolve dado de
+# outro cliente). O bot nunca pede CPF/senha; sem resposta validada,
+# o chamado vai para revisão humana com protocolo.
+# ----------------------------------------------------------------------
+
+class SuporteMensagem(BaseModel):
+    number: str = Field(min_length=8, max_length=20, description="Número de quem escreve (só dígitos, fictício nos testes)")
+    message: str = Field(min_length=3, max_length=1000, description="Mensagem do cliente")
+
+
+def _numero_limpo(number: str) -> str:
+    digits = "".join(ch for ch in str(number) if ch.isdigit())
+    if not digits:
+        raise HTTPException(status_code=422, detail="number precisa ter dígitos")
+    return digits
+
+
+@app.post("/suporte/iniciar")
+def suporte_iniciar(request: SuporteMensagem):
+    """Abre o diálogo de suporte: identifica equipamento e sintoma a
+    partir da 1ª mensagem, cria o chamado e faz a primeira pergunta."""
+    store = get_store()
+    client_id = load_client_config().get("client_id", "default")
+    return diagnostico_module.iniciar(
+        store, number=_numero_limpo(request.number), message=request.message, client_id=client_id
+    )
+
+
+@app.post("/suporte/responder")
+def suporte_responder(request: SuporteMensagem):
+    """Avança o diagnóstico do chamado ativo deste número (pergunta →
+    verificação → resolve pelo guia ou encaminha ao técnico)."""
+    store = get_store()
+    client_id = load_client_config().get("client_id", "default")
+    return diagnostico_module.responder(
+        store, number=_numero_limpo(request.number), message=request.message, client_id=client_id
+    )
+
+
+@app.get("/resumo-dia")
+def resumo_dia(data: str | None = Query(default=None, description="Dia (AAAA-MM-DD); padrão: hoje"),
+               _admin: None = Depends(require_admin_key)):
+    """Resumo do dia do dono (lado pessoal, só leitura, autenticado):
+    quantos chamados abriram, quantos o guia resolveu sozinho, quantos
+    esperam técnico, com protocolo."""
+    if data is not None:
+        try:
+            day = date.fromisoformat(data)
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"data inválida: {data!r} (esperado AAAA-MM-DD)")
+    else:
+        day = date.today()
+    return get_store().resumo_dia(day)
+
+
+# ----------------------------------------------------------------------
+# Painel do técnico (v0.11.0) — uma página servida pelo próprio app,
+# sem dependência nova e sem hospedagem nova. Autenticação: HTTP Basic
+# Auth com a chave de admin como senha (o navegador pede e guarda; a
+# chave nunca aparece no HTML/JS). A página chama a API que já existe
+# (GET /handover, GET /suporte/chamado/{protocolo}, ações de sessão) —
+# o navegador reenvia as credenciais Basic sozinho, por ser mesma
+# origem. Notificação: polling a cada 15s + alerta visual e sonoro
+# quando chega um chamado novo ou uma sessão remota é aceita. Sem push
+# de WhatsApp (só com a API oficial da Meta/CNPJ, passo futuro) e sem
+# e-mail — decisão documentada no CHANGELOG da v0.11.0.
+# ----------------------------------------------------------------------
+
+_PAINEL_HTML = (Path(__file__).resolve().parent / "painel.html").read_text(encoding="utf-8")
+
+
+@app.get("/painel", response_class=HTMLResponse)
+def painel(_admin: None = Depends(require_admin_key)):
+    """Página do painel do técnico (HTML + JS, sem dependência nova)."""
+    return _PAINEL_HTML
+
+
+# Categorias sensíveis em qualquer segmento: são o primeiro critério
+# de urgência do dashboard (ver _ordenar_urgentes).
+_CATEGORIAS_SENSIVEIS = frozenset(
+    cat for seg in SEGMENTS.values() for cat in seg.get("sensitive_categories", ())
+)
+
+
+def _ordenar_urgentes(tickets: list[dict]) -> list[dict]:
+    """Os casos mais urgentes no topo. Regra simples e documentada:
+    1) categoria sensível do segmento (pagamento, cancelamento,
+    negociação, contestação, urgência, acesso remoto...) primeiro;
+    2) dentro do mesmo grupo, o mais antigo primeiro (quem espera há
+    mais tempo). Não há "score" escondido: a ordem é só isso.
+    """
+    abertos = [t for t in tickets if t["status"] in ("pendente", "em_atendimento")]
+    return sorted(
+        abertos,
+        key=lambda t: (0 if t["category"] in _CATEGORIAS_SENSIVEIS else 1, t["created_at"], t["protocol"]),
+    )
+
+
+@app.get("/painel/api/resumo")
+def painel_resumo(_admin: None = Depends(require_admin_key)):
+    """Dados do dashboard do painel: contagens do dia e os casos mais
+    urgentes no topo. É o que a tela principal lê antes da lista."""
+    store = get_store()
+    resumo = store.resumo_dia()
+    tickets, _ = store.list_tickets(limit=MAX_LIMIT)
+    urgentes = _ordenar_urgentes(tickets)[:8]
+    return {
+        **resumo,
+        "urgentes": [
+            {
+                "protocol": t["protocol"],
+                "category": t["category"],
+                "status": t["status"],
+                "customer_number": public_ticket(t)["customer_number"],
+                "equipamento": t.get("equipamento") or "",
+                "created_at": t["created_at"],
+                "motivo": (
+                    "categoria sensível"
+                    if t["category"] in _CATEGORIAS_SENSIVEIS
+                    else "aguardando há mais tempo"
+                ),
+            }
+            for t in urgentes
+        ],
+    }
+
+
+def _painel_mudar_status(protocol: str, status: str, suporte_status: str) -> dict:
+    """Assumir/resolver a partir do painel. Muda o status da fila e,
+    quando o chamado é de suporte, o status do suporte junto."""
+    store = get_store()
+    ticket = store.get_ticket(protocol)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail=f"ticket não encontrado: {protocol}")
+    try:
+        store.update_status(protocol, status)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if (ticket.get("suporte_status") or "") in ("aberto", "aguardando_tecnico", "em_atendimento"):
+        try:
+            store.update_suporte_status(protocol, suporte_status)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if status == "resolvido":
+            store.set_diagnostico(protocol, resolucao="tecnico")
+    return {"ticket": store.get_ticket(protocol)}
+
+
+@app.post("/painel/api/ticket/{protocol}/assumir")
+def painel_assumir(protocol: str, _admin: None = Depends(require_admin_key)):
+    """Técnico assume o chamado (fila -> em_atendimento)."""
+    return _painel_mudar_status(protocol, "em_atendimento", "em_atendimento")
+
+
+@app.post("/painel/api/ticket/{protocol}/resolver")
+def painel_resolver(protocol: str, _admin: None = Depends(require_admin_key)):
+    """Técnico marca o chamado como resolvido."""
+    return _painel_mudar_status(protocol, "resolvido", "resolvido")

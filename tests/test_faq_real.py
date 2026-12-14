@@ -164,7 +164,7 @@ def test_assist_segunda_via_traz_faq_e_nao_vai_para_humano():
 def test_orquestrador_negociacao_e_contestacao_vem_das_regras_e_vai_para_humano():
     for phrase in ["Quero negociar minha fatura", "Minha fatura veio errada"]:
         result = run_orchestrator(phrase, segment=SEGMENT)
-        assert result["version"] == "0.10.0"
+        assert result["version"] == "0.11.0"
         assert result["human_review_required"] is True
         assert result["agents"]["supervisor"]["decision"] == "human_review"
         assert result["agents"]["executor"]["action"] == "blocked"
