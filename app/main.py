@@ -502,6 +502,9 @@ def _ordenar_urgentes(tickets: list[dict]) -> list[dict]:
     negociação, contestação, urgência, acesso remoto...) primeiro;
     2) dentro do mesmo grupo, o mais antigo primeiro (quem espera há
     mais tempo). Não há "score" escondido: a ordem é só isso.
+
+    O painel usa a mesma regra no banco (store.list_urgentes); esta
+    função segue como a especificação da ordem em Python.
     """
     abertos = [t for t in tickets if t["status"] in ("pendente", "em_atendimento")]
     return sorted(
@@ -516,8 +519,7 @@ def painel_resumo(_admin: None = Depends(require_painel_auth)):
     urgentes no topo. É o que a tela principal lê antes da lista."""
     store = get_store()
     resumo = store.resumo_dia()
-    tickets, _ = store.list_tickets(limit=MAX_LIMIT)
-    urgentes = _ordenar_urgentes(tickets)[:8]
+    urgentes = store.list_urgentes(_CATEGORIAS_SENSIVEIS, limit=8)
     return {
         **resumo,
         "urgentes": [
@@ -541,23 +543,27 @@ def painel_resumo(_admin: None = Depends(require_painel_auth)):
 
 def _painel_mudar_status(protocol: str, status: str, suporte_status: str) -> dict:
     """Assumir/resolver a partir do painel. Muda o status da fila e,
-    quando o chamado é de suporte, o status do suporte junto."""
+    quando o chamado é de suporte, o status do suporte junto — as duas
+    mudanças na mesma transação (ver mudar_status_painel): se o guia
+    não admitir a transferência nessa etapa, nada muda e volta 409."""
     store = get_store()
     ticket = store.get_ticket(protocol)
     if ticket is None:
         raise HTTPException(status_code=404, detail=f"ticket não encontrado: {protocol}")
-    try:
-        store.update_status(protocol, status)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
     if (ticket.get("suporte_status") or "") in ("aberto", "aguardando_tecnico", "em_atendimento"):
         try:
-            store.update_suporte_status(protocol, suporte_status)
+            ticket = store.mudar_status_painel(
+                protocol, status, suporte_status,
+                resolucao="tecnico" if status == "resolvido" else None)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
-        if status == "resolvido":
-            store.set_diagnostico(protocol, resolucao="tecnico")
-    return {"ticket": store.get_ticket(protocol)}
+    else:
+        try:
+            store.update_status(protocol, status)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        ticket = store.get_ticket(protocol)
+    return {"ticket": ticket}
 
 
 @app.post("/painel/api/ticket/{protocol}/assumir")

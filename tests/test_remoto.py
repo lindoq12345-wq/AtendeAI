@@ -471,7 +471,8 @@ def test_webhook_oferece_sessao_e_sim_abre_visualizacao(monkeypatch):
     assert "visualização" in sent[1][1]
     detail = client.get(f"/handover/{ticket['protocol']}", headers=ADMIN).json()
     assert detail["ticket"]["remote_status"] == "em_visualizacao"
-    assert detail["ticket"]["remote_session_id"] == "RS-20261214-0001"
+    # O id da sessão carrega a data corrente (o webhook usa o relógio).
+    assert detail["ticket"]["remote_session_id"] == f"RS-{datetime.now():%Y%m%d}-0001"
 
 
 def test_webhook_nao_oferece_para_faturamento(monkeypatch):
@@ -530,7 +531,8 @@ def test_api_criar_sessao(tmp_path):
     created = _oferta_via_api(ticket["protocol"])
     assert created.status_code == 200
     body = created.json()
-    assert body["session_id"] == "RS-20261214-0001"
+    # O id da sessão carrega a data corrente (a API usa o relógio).
+    assert body["session_id"] == f"RS-{datetime.now():%Y%m%d}-0001"
     assert body["remote_status"] == "em_visualizacao"
     assert [e["event"] for e in body["events"]] == ["sessao_oferecida", "sessao_aberta"]
     # Criar de novo: já há sessão ativa.
