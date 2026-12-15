@@ -187,6 +187,17 @@ CREATE TABLE IF NOT EXISTS remote_events (
     actor TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+-- Eventos de mensagem já processados (idempotência do guia): uma
+-- reentrega do webhook (mesmo message_id + cliente) não avança o
+-- diálogo. A gravação acontece na mesma transação que a atualização
+-- de estado que ela protege (ver create_ticket e set_diagnostico).
+CREATE TABLE IF NOT EXISTS processed_events (
+    message_id TEXT NOT NULL,
+    client_id TEXT NOT NULL DEFAULT 'default',
+    protocol TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (message_id, client_id)
+);
 """
 
 # Índices. Criados DEPOIS da migração: bancos antigos ainda não têm as
@@ -295,6 +306,16 @@ def identification_status(ticket: dict | None) -> str:
     return "registrada" if (ticket.get("customer_name") or "").strip() else "pendente"
 
 
+class EventoDuplicado(ValueError):
+    """O evento (message_id) já foi processado para este cliente.
+
+    Levantado quando a gravação do evento e a atualização de estado
+    acontecem na mesma transação e o evento já estava registrado:
+    nada foi gravado, o chamador deve devolver a resposta atual sem
+    avançar o diálogo.
+    """
+
+
 class HandoverStore:
     """Fila de transbordo persistida em SQLite."""
 
@@ -352,6 +373,17 @@ class HandoverStore:
             ).fetchone()
         return dict(row) if row else None
 
+    def has_event(self, message_id: str, client_id: str = "default") -> bool:
+        """O evento (message_id) já foi processado para este cliente?"""
+        if not message_id:
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM processed_events WHERE message_id = ? AND client_id = ?",
+                (message_id, client_id),
+            ).fetchone()
+        return row is not None
+
     def create_ticket(
         self,
         *,
@@ -387,6 +419,14 @@ class HandoverStore:
                 (protocol, client_id, customer_number, customer_name, category, message,
                  suggested_reply, review_reason, message_id, stamp, stamp),
             )
+            if message_id:
+                # Mesmo evento, mesma transação que a criação do ticket:
+                # a reentrega encontra o registro em processed_events.
+                conn.execute(
+                    "INSERT OR IGNORE INTO processed_events (message_id, client_id, protocol, created_at)"
+                    " VALUES (?, ?, ?, ?)",
+                    (message_id, client_id, protocol, stamp),
+                )
         return self.get_ticket(protocol)
 
     def find_open_ticket_without_name(self, customer_number: str, client_id: str = "default") -> dict | None:
@@ -477,6 +517,26 @@ class HandoverStore:
             ).fetchall()
         return [dict(row) for row in rows], total
 
+    def list_urgentes(self, categorias_sensiveis, limit: int = 8) -> list[dict]:
+        """Casos ativos mais urgentes, ordenados no banco.
+
+        Filtra só a fila ativa (pendente/em_atendimento) e ordena
+        TODOS pela categoria sensível, data e protocolo — o limite
+        de oito vale só para o resultado já ordenado. Chamados
+        fechados ou além da primeira página não escondem um caso
+        sensível. Mesma ordem de _ordenar_urgentes (app/main.py).
+        """
+        sensiveis = sorted(set(categorias_sensiveis))
+        placeholders = ", ".join("?" for _ in sensiveis) or "NULL"
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM tickets WHERE status IN ('pendente', 'em_atendimento')"
+                f" ORDER BY CASE WHEN category IN ({placeholders}) THEN 0 ELSE 1 END,"
+                " created_at ASC, protocol ASC LIMIT ?",
+                [*sensiveis, max(1, int(limit))],
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     # ------------------------------------------------------------------
     # Diagnóstico estruturado (v0.11.0) — app/diagnostico.py fala com
     # estes métodos; nada aqui decide o próximo passo do guia.
@@ -489,12 +549,19 @@ class HandoverStore:
     )
     _DIAGNOSTICO_JSON_FIELDS = ("perguntas_respostas", "verificacoes_tentadas", "acoes_remotas")
 
-    def set_diagnostico(self, protocol: str, *, now: datetime | None = None, **campos) -> dict | None:
+    def set_diagnostico(self, protocol: str, *, now: datetime | None = None,
+                        event_message_id: str | None = None,
+                        event_client_id: str = "default", **campos) -> dict | None:
         """Atualiza os campos do diagnóstico do ticket.
 
         Listas (perguntas/respostas, verificações, ações remotas) são
         guardadas como JSON; o resto, como texto. Campos não passados
         não mudam. Devolve o ticket atualizado (ou None se não existe).
+
+        ``event_message_id``: quando informado, o evento é registrado
+        em processed_events NA MESMA transação da atualização — se o
+        evento já estava registrado, levanta EventoDuplicado e nada
+        muda (a reentrega não avança o diálogo).
         """
         unknown = set(campos) - set(self._DIAGNOSTICO_FIELDS)
         if unknown:
@@ -508,10 +575,19 @@ class HandoverStore:
                 value = json.dumps(value, ensure_ascii=False)
             sets.append(f"{field} = ?")
             params.append(value)
+        stamp = _utcnow_iso(now)
         sets.append("updated_at = ?")
-        params.append(_utcnow_iso(now))
+        params.append(stamp)
         params.append(protocol)
         with self._connect() as conn:
+            if event_message_id:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO processed_events (message_id, client_id, protocol, created_at)"
+                    " VALUES (?, ?, ?, ?)",
+                    (event_message_id, event_client_id, protocol, stamp),
+                )
+                if cur.rowcount == 0:
+                    raise EventoDuplicado(f"evento já processado: {event_message_id!r}")
             conn.execute(f"UPDATE tickets SET {', '.join(sets)} WHERE protocol = ?", params)
         return self.get_ticket(protocol)
 
@@ -607,6 +683,51 @@ class HandoverStore:
                 " WHERE protocol = ?",
                 (status, stamp, resolved_at, protocol),
             )
+        return self.get_ticket(protocol)
+
+    def mudar_status_painel(self, protocol: str, status: str, suporte_status: str, *,
+                            resolucao: str | None = None,
+                            now: datetime | None = None) -> dict | None:
+        """Muda fila + suporte juntas, a partir do painel.
+
+        Valida as DUAS transições antes de gravar e efetiva as
+        alterações na mesma transação SQLite: se o guia não admitir
+        a transferência nessa etapa (ex.: guia "aberto" não aceita
+        "em_atendimento"), levanta ValueError e NADA muda — a fila e
+        o guia nunca ficam em estados diferentes. ``resolucao`` (ex.:
+        "tecnico") é gravada na mesma transação, quando informada.
+        """
+        if status not in STATUSES:
+            raise ValueError(f"status inválido: {status!r} (esperado um de {STATUSES})")
+        current = self.get_ticket(protocol)
+        if current is None:
+            return None
+        if status not in ALLOWED_TRANSITIONS[current["status"]]:
+            raise ValueError(
+                f"transição inválida: {current['status']!r} -> {status!r}"
+            )
+        suporte_atual = current.get("suporte_status") or ""
+        if suporte_status not in SUPORTE_TRANSITIONS.get(suporte_atual, set()):
+            raise ValueError(
+                f"transição de suporte inválida: {suporte_atual!r} -> {suporte_status!r}"
+            )
+        stamp = _utcnow_iso(now)
+        resolved_at = stamp if status == "resolvido" else current["resolved_at"]
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tickets SET status = ?, updated_at = ?, resolved_at = ?"
+                " WHERE protocol = ?",
+                (status, stamp, resolved_at, protocol),
+            )
+            conn.execute(
+                "UPDATE tickets SET suporte_status = ?, updated_at = ? WHERE protocol = ?",
+                (suporte_status, stamp, protocol),
+            )
+            if resolucao is not None:
+                conn.execute(
+                    "UPDATE tickets SET resolucao = ?, updated_at = ? WHERE protocol = ?",
+                    (resolucao, stamp, protocol),
+                )
         return self.get_ticket(protocol)
 
     # ------------------------------------------------------------------
@@ -899,17 +1020,24 @@ class HandoverStore:
         return cur.lastrowid
 
     def list_messages(self, customer_number: str, client_id: str | None = None, limit: int = 50) -> list[dict]:
+        """Histórico da conversa: as ``limit`` mensagens MAIS RECENTES,
+        em ordem cronológica (o técnico vê a conversa atual ao abrir
+        o chamado). O desempate é pelo id — mensagens com o mesmo
+        horário mantêm a ordem de chegada."""
+        limit = max(1, int(limit))
         with self._connect() as conn:
             if client_id is None:
                 rows = conn.execute(
-                    "SELECT * FROM messages WHERE customer_number = ?"
-                    " ORDER BY created_at LIMIT ?",
+                    "SELECT * FROM (SELECT * FROM messages WHERE customer_number = ?"
+                    " ORDER BY created_at DESC, id DESC LIMIT ?)"
+                    " ORDER BY created_at ASC, id ASC",
                     (customer_number, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM messages WHERE customer_number = ? AND client_id = ?"
-                    " ORDER BY created_at LIMIT ?",
+                    "SELECT * FROM (SELECT * FROM messages WHERE customer_number = ? AND client_id = ?"
+                    " ORDER BY created_at DESC, id DESC LIMIT ?)"
+                    " ORDER BY created_at ASC, id ASC",
                     (customer_number, client_id, limit),
                 ).fetchall()
         return [dict(row) for row in rows]

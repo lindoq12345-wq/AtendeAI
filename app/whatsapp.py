@@ -215,13 +215,15 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
         ativo = store.find_active_diagnostico(number, client_id)
         if ativo is not None:
             resultado = diagnostico_module.responder(
-                store, number=number, message=text, client_id=client_id, now=now)
+                store, number=number, message=text, client_id=client_id, now=now,
+                message_id=message_id)
             return _finish_reply(store, number, text, resultado["reply"],
                                  category=resultado["categoria"], protocol=resultado["protocol"],
                                  client_id=client_id, now=now, config=config)
         if analyze_message(text, segment=segment)["category"] in GUIA_CATEGORIAS:
             resultado = diagnostico_module.iniciar(
-                store, number=number, message=text, client_id=client_id, now=now)
+                store, number=number, message=text, client_id=client_id, now=now,
+                message_id=message_id)
             return _finish_reply(store, number, text, resultado["reply"],
                                  category=resultado["categoria"], protocol=resultado["protocol"],
                                  client_id=client_id, now=now, config=config)

@@ -295,7 +295,8 @@ def test_resumo_dia_conta_guia_e_tecnico(monkeypatch):
 
     monkeypatch.setenv("ATENDEAI_ADMIN_API_KEY", "chave-teste-admin")
     admin = {"X-API-Key": "chave-teste-admin"}
-    dia = datetime(2026, 12, 14, 10, 0)
+    # "Hoje" é a data corrente: os chamados são criados agora, pelo relógio.
+    dia = datetime.now().strftime("%Y-%m-%d")
     # Webcam resolvida pelo guia + impressora aguardando técnico, no mesmo dia.
     _iniciar(NUMBER_ANA, "Comprei uma webcam Logitech C270 e o computador não reconhece")
     for resposta in ("Não aparece e a luz não acende", "Troquei, continua sem aparecer", "Reinicei e agora apareceu!"):
@@ -304,7 +305,7 @@ def test_resumo_dia_conta_guia_e_tecnico(monkeypatch):
     for resposta in ("Não aparece", "Sim, ligada", "Reinicei e não apareceu", "Reinicei e continua"):
         _responder(NUMBER_MARIA, resposta)
 
-    resp = client.get("/resumo-dia?data=2026-12-14", headers=admin)
+    resp = client.get(f"/resumo-dia?data={dia}", headers=admin)
     assert resp.status_code == 200
     resumo = resp.json()
     assert resumo["resolvidos_pelo_guia"] == 1
@@ -312,7 +313,7 @@ def test_resumo_dia_conta_guia_e_tecnico(monkeypatch):
     assert resumo["total"] == 2
     assert len(resumo["protocolos_aguardando_tecnico"]) == 1
 
-    sem_chave = client.get("/resumo-dia?data=2026-12-14")
+    sem_chave = client.get(f"/resumo-dia?data={dia}")
     assert sem_chave.status_code == 401
 
 

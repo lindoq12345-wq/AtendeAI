@@ -42,6 +42,7 @@ import unicodedata
 from datetime import datetime
 
 from app import remote as remote_module
+from app.handover import EventoDuplicado
 
 # Máximo de perguntas por atendimento (MVP, seção 2.1). Nenhum roteiro
 # passa disso — os testes conferem.
@@ -437,7 +438,15 @@ def roteiro_para(grupo: str, sintoma: str) -> dict:
 
 _NAO = ("não", "nao", "nem", "nunca", "não aparece", "nao aparece", "não acende", "nao acende", "apagada", "apagado")
 _RESOLVEU = ("voltou", "apareceu", "funcionou", "resolveu", "agora sim", "agora foi", "deu certo", "imprimindo", "navegando", "reconheceu", "agora aparece", "tá funcionando", "ta funcionando", "está funcionando", "esta funcionando")
-_NAO_RESOLVEU = ("continua", "não voltou", "nao voltou", "não apareceu", "nao apareceu", "não funcionou", "nao funcionou", "mesma coisa", "ainda não", "ainda nao", "não resolveu", "nao resolveu", "não foi", "nao foi", "sem aparecer", "continua sem")
+# Negações da própria expressão positiva — "não deu certo" contém
+# "deu certo" e "não está funcionando" contém "está funcionando":
+# sem elas aqui, a negação seria lida como confirmação. (Os termos
+# com acento são mantidos por legibilidade; _norm tira o acento e só
+# as formas sem acento casam de fato.)
+_NAO_RESOLVEU = ("continua", "não voltou", "nao voltou", "não apareceu", "nao apareceu", "não funcionou", "nao funcionou", "mesma coisa", "ainda não", "ainda nao", "não resolveu", "nao resolveu", "não foi", "nao foi", "sem aparecer", "continua sem",
+                 "não deu certo", "nao deu certo", "não está funcionando", "nao esta funcionando",
+                 "não tá funcionando", "nao ta funcionando", "não reconheceu", "nao reconheceu",
+                 "não está imprimindo", "nao esta imprimindo", "não está navegando", "nao esta navegando")
 
 
 def _contem(normalizado: str, termos: tuple[str, ...]) -> bool:
@@ -495,6 +504,17 @@ def _pendente(ticket: dict) -> tuple[str, str] | None:
     return None
 
 
+def _repetir_pendente(ticket: dict) -> dict:
+    """Resposta idempotente de uma reentrega: devolve a pergunta ou
+    verificação pendente SEM mudar nada no chamado."""
+    pendente = _pendente(ticket)
+    texto = pendente[1] if pendente else (
+        f"Seu chamado {ticket['protocol']} já está com tudo que você me disse — não precisa repetir.")
+    return {"reply": texto, "protocol": ticket["protocol"],
+            "equipamento": ticket.get("equipamento") or "", "sintoma": ticket.get("sintoma") or "",
+            "categoria": ticket["category"]}
+
+
 def _salvar(store, protocol: str, **campos) -> dict:
     return store.set_diagnostico(protocol, **campos)
 
@@ -513,13 +533,29 @@ def _resumo_tentativas(ticket: dict) -> str:
 # Fluxo do diálogo
 # ----------------------------------------------------------------------
 
-def iniciar(store, *, number: str, message: str, client_id: str = "default", now: datetime | None = None) -> dict:
+def iniciar(store, *, number: str, message: str, client_id: str = "default", now: datetime | None = None,
+            message_id: str | None = None) -> dict:
     """Abre o diálogo: identifica equipamento e sintoma, cria o chamado
     e faz a primeira pergunta (ou encaminha direto, se fora do escopo).
+
+    ``message_id`` é o id do evento na Evolution: uma reentrega da
+    mensagem que abriu o chamado não reabre nada.
 
     Devolve {"reply", "protocol", "equipamento", "sintoma", "categoria"}.
     """
     now = now or datetime.now()
+    if message_id:
+        existente = store.find_ticket_by_message_id(message_id, client_id)
+        if existente is not None and existente.get("customer_number") == number:
+            ativo = store.find_active_diagnostico(number, client_id)
+            if ativo is not None and ativo["protocol"] == existente["protocol"]:
+                # Reentrega com o guia em andamento: o responder trata.
+                return responder(store, number=number, message=message, client_id=client_id,
+                                 now=now, message_id=message_id)
+            # Chamado já encerrado: a reentrega não reabre nada.
+            return {"reply": (f"Seu chamado {existente['protocol']} já foi registrado — não precisa repetir."),
+                    "protocol": existente["protocol"], "equipamento": existente.get("equipamento") or "",
+                    "sintoma": existente.get("sintoma") or "", "categoria": existente["category"]}
     grupo, sintoma = identificar_equipamento(message)
     if not grupo:
         grupo, sintoma = "computador", "sem_resposta"
@@ -545,6 +581,7 @@ def iniciar(store, *, number: str, message: str, client_id: str = "default", now
         suggested_reply="",
         review_reason="Diagnóstico de suporte técnico (guia)",
         client_id=client_id,
+        message_id=message_id,
         now=now,
     )
     protocol = ticket["protocol"]
@@ -610,17 +647,22 @@ def _resolver_pelo_guia(store, ticket: dict, verificacao: str, now: datetime) ->
     )
 
 
-def responder(store, *, number: str, message: str, client_id: str = "default", now: datetime | None = None) -> dict:
+def responder(store, *, number: str, message: str, client_id: str = "default", now: datetime | None = None,
+              message_id: str | None = None) -> dict:
     """Avança o diagnóstico do chamado ativo deste número.
 
     Sem chamado ativo, abre um novo (mesmo comportamento do iniciar).
     Com o chamado já com o técnico, não cria outro — só informa.
+    ``message_id`` é o id do evento na Evolution: uma reentrega não
+    avança o diálogo (a gravação do evento e a atualização do estado
+    acontecem na mesma transação — ver set_diagnostico).
     Devolve {"reply", "protocol", ...}.
     """
     now = now or datetime.now()
     ativo = store.find_active_diagnostico(number, client_id)
     if ativo is None:
-        return iniciar(store, number=number, message=message, client_id=client_id, now=now)
+        return iniciar(store, number=number, message=message, client_id=client_id, now=now,
+                       message_id=message_id)
     if (ativo.get("suporte_status") or "") in ("aguardando_tecnico", "em_atendimento"):
         return {
             "reply": (
@@ -630,6 +672,9 @@ def responder(store, *, number: str, message: str, client_id: str = "default", n
             "protocol": ativo["protocol"], "equipamento": ativo.get("equipamento") or "",
             "sintoma": ativo.get("sintoma") or "", "categoria": ativo["category"],
         }
+    # Reentrega: o evento já foi processado — devolve a pendência sem avançar.
+    if message_id and store.has_event(message_id, client_id):
+        return _repetir_pendente(ativo)
 
     # O grupo/sintoma do chamado manda; a mensagem nova só responde.
     grupo = (ativo.get("equipamento") or "").split()[0]
@@ -647,51 +692,60 @@ def responder(store, *, number: str, message: str, client_id: str = "default", n
                 "equipamento": ativo.get("equipamento") or "", "sintoma": ativo.get("sintoma") or "",
                 "categoria": ativo["category"]}
 
-    tipo, texto_pendente = pendente
-    if tipo == "pergunta":
-        perguntas = _carregar_json(ativo.get("perguntas_respostas"))
-        for item in perguntas:
-            if item.get("resposta") is None:
-                item["resposta"] = message.strip()
+    try:
+        tipo, texto_pendente = pendente
+        if tipo == "pergunta":
+            perguntas = _carregar_json(ativo.get("perguntas_respostas"))
+            for item in perguntas:
+                if item.get("resposta") is None:
+                    item["resposta"] = message.strip()
+                    break
+            respondidas = sum(1 for item in perguntas if item.get("resposta") is not None)
+            if respondidas < len(roteiro["perguntas"]):
+                proxima = roteiro["perguntas"][respondidas]
+                perguntas.append({"pergunta": proxima, "resposta": None})
+                _salvar(store, protocol, perguntas_respostas=perguntas, now=now,
+                        event_message_id=message_id, event_client_id=client_id)
+                return {"reply": proxima, "protocol": protocol,
+                        "equipamento": ativo.get("equipamento") or "", "sintoma": ativo.get("sintoma") or "",
+                        "categoria": ativo["category"]}
+            # Perguntas esgotadas: primeira verificação.
+            primeira = roteiro["verificacoes"][0]
+            verificacoes = [{"verificacao": primeira, "resultado": "pendente"}]
+            _salvar(store, protocol, perguntas_respostas=perguntas, verificacoes_tentadas=verificacoes, now=now,
+                    event_message_id=message_id, event_client_id=client_id)
+            return {"reply": primeira, "protocol": protocol,
+                    "equipamento": ativo.get("equipamento") or "", "sintoma": ativo.get("sintoma") or "",
+                    "categoria": ativo["category"]}
+
+        # Pendente é uma verificação: a pessoa respondeu o que aconteceu.
+        verificacoes = _carregar_json(ativo.get("verificacoes_tentadas"))
+        resolveu = _resposta_resolveu(message)
+        for item in verificacoes:
+            if item.get("resultado") == "pendente":
+                item["resultado"] = "resolveu" if resolveu else "nao_resolveu"
+                item["detalhe"] = message.strip()
+                verificacao_atual = item["verificacao"]
                 break
-        respondidas = sum(1 for item in perguntas if item.get("resposta") is not None)
-        if respondidas < len(roteiro["perguntas"]):
-            proxima = roteiro["perguntas"][respondidas]
-            perguntas.append({"pergunta": proxima, "resposta": None})
-            _salvar(store, protocol, perguntas_respostas=perguntas, now=now)
+        _salvar(store, protocol, verificacoes_tentadas=verificacoes, now=now,
+                event_message_id=message_id, event_client_id=client_id)
+        if resolveu:
+            return {"reply": _resolver_pelo_guia(store, store.get_ticket(protocol), verificacao_atual, now),
+                    "protocol": protocol, "equipamento": ativo.get("equipamento") or "",
+                    "sintoma": ativo.get("sintoma") or "", "categoria": ativo["category"]}
+        feitas = sum(1 for item in verificacoes if item.get("resultado") != "pendente")
+        if feitas < len(roteiro["verificacoes"]):
+            proxima = roteiro["verificacoes"][feitas]
+            verificacoes.append({"verificacao": proxima, "resultado": "pendente"})
+            _salvar(store, protocol, verificacoes_tentadas=verificacoes, now=now)
             return {"reply": proxima, "protocol": protocol,
                     "equipamento": ativo.get("equipamento") or "", "sintoma": ativo.get("sintoma") or "",
                     "categoria": ativo["category"]}
-        # Perguntas esgotadas: primeira verificação.
-        primeira = roteiro["verificacoes"][0]
-        verificacoes = [{"verificacao": primeira, "resultado": "pendente"}]
-        _salvar(store, protocol, perguntas_respostas=perguntas, verificacoes_tentadas=verificacoes, now=now)
-        return {"reply": primeira, "protocol": protocol,
+        return {"reply": _encaminhar(store, store.get_ticket(protocol), roteiro, now), "protocol": protocol,
                 "equipamento": ativo.get("equipamento") or "", "sintoma": ativo.get("sintoma") or "",
                 "categoria": ativo["category"]}
 
-    # Pendente é uma verificação: a pessoa respondeu o que aconteceu.
-    verificacoes = _carregar_json(ativo.get("verificacoes_tentadas"))
-    resolveu = _resposta_resolveu(message)
-    for item in verificacoes:
-        if item.get("resultado") == "pendente":
-            item["resultado"] = "resolveu" if resolveu else "nao_resolveu"
-            item["detalhe"] = message.strip()
-            verificacao_atual = item["verificacao"]
-            break
-    _salvar(store, protocol, verificacoes_tentadas=verificacoes, now=now)
-    if resolveu:
-        return {"reply": _resolver_pelo_guia(store, store.get_ticket(protocol), verificacao_atual, now),
-                "protocol": protocol, "equipamento": ativo.get("equipamento") or "",
-                "sintoma": ativo.get("sintoma") or "", "categoria": ativo["category"]}
-    feitas = sum(1 for item in verificacoes if item.get("resultado") != "pendente")
-    if feitas < len(roteiro["verificacoes"]):
-        proxima = roteiro["verificacoes"][feitas]
-        verificacoes.append({"verificacao": proxima, "resultado": "pendente"})
-        _salvar(store, protocol, verificacoes_tentadas=verificacoes, now=now)
-        return {"reply": proxima, "protocol": protocol,
-                "equipamento": ativo.get("equipamento") or "", "sintoma": ativo.get("sintoma") or "",
-                "categoria": ativo["category"]}
-    return {"reply": _encaminhar(store, store.get_ticket(protocol), roteiro, now), "protocol": protocol,
-            "equipamento": ativo.get("equipamento") or "", "sintoma": ativo.get("sintoma") or "",
-            "categoria": ativo["category"]}
+    except EventoDuplicado:
+        # Corrida entre duas entregas do mesmo evento: a primeira
+        # gravou, a segunda não muda nada.
+        return _repetir_pendente(ativo)
