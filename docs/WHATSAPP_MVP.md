@@ -13,7 +13,7 @@ antes de qualquer venda. O motor já foi provado sem telefone
 ## O que você precisa
 
 - Um computador com Docker e Docker Compose (PC com Docker Desktop, ou uma VPS Linux).
-- Um emissor autenticado que assine os eventos conforme a seção 3. O Compose deste repositório não inclui esse serviço. Sem ele, use apenas o simulador local.
+- O assinador privado `evolution-signer`, incluído no Compose. Configure o webhook por instância na seção 3.
 - Um número de WhatsApp só para o teste, com o celular por perto para ler o QR code.
 - Um segundo celular (ou pedir a alguém) para mandar as mensagens de teste.
 - (Opcional) Chave do Google AI Studio (`GEMINI_API_KEY`) para respostas via LLM.
@@ -28,9 +28,11 @@ git clone https://github.com/lindoq12345-wq/AtendeAI.git
 cd AtendeAI
 # Use a revisão com a validação de assinatura do webhook.
 cp .env.example .env
-# Defina EVOLUTION_API_KEY, POSTGRES_PASSWORD e ATENDEAI_WEBHOOK_SECRET com valores fortes e distintos.
-docker compose up -d
-docker compose ps   # os 4 serviços devem estar "running"/"healthy"
+# Preencha EVOLUTION_API_KEY, POSTGRES_PASSWORD, EVOLUTION_WEBHOOK_TOKEN
+# e ATENDEAI_WEBHOOK_SECRET com valores fortes e distintos.
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps   # confira os cinco serviços
 ```
 
 Confira a API:
@@ -57,19 +59,62 @@ aceita cabeçalhos configurados e permite gerar um JWT. Esse código não
 calcula a assinatura do corpo exigida pelo AtendeAI. Uma conexão direta
 do Manager à rota será recusada. Um valor fixo no cabeçalho também falha.
 
-Configure o evento `MESSAGES_UPSERT` para um assinador privado que valide a
-origem da entrega e a instância antes de assinar. Restrinja sua entrada à
-Evolution autorizada. Nunca ofereça assinatura pública de conteúdo arbitrário.
-O assinador envia ao `POST /webhooks/whatsapp` o corpo original, incluindo
-`data.key.id`, com `Content-Type: application/json` e um único cabeçalho
-`X-Hub-Signature-256: sha256=<hexadecimal minúsculo>`. Use HTTPS entre hosts.
+O serviço `evolution-signer` executa `app.evolution_signer:app` na rede
+interna `eventos`, sem porta publicada. O Compose expõe o Manager e a API
+somente no host local (127.0.0.1). Mantenha a porta do assinador privada.
 
-O assinador calcula o valor sobre os mesmos bytes que serão enviados. O
-simulador em `scripts/simulate_whatsapp.py` contém um exemplo completo.
+1. Gere dois valores independentes de alta entropia (por exemplo, 32 bytes
+   aleatórios em hexadecimal para cada um). O Compose fornece
+   `ATENDEAI_WEBHOOK_SECRET` apenas ao assinador e ao receptor. Nunca
+   cadastre esse segredo na Evolution. O assinador usa `EVOLUTION_WEBHOOK_TOKEN`
+   para autenticar a origem. Guarde as chaves fora do Git.
+2. Configure o webhook **da instância** que tem o nome de `EVOLUTION_INSTANCE`.
+   Selecione somente `MESSAGES_UPSERT`. No campo de cabeçalhos, substitua
+   o marcador abaixo pelo valor de `EVOLUTION_WEBHOOK_TOKEN` sem aspas
+   extras. O cadastro é uma etapa manual. O Compose não altera a instância.
 
-```python
-signature = "sha256=" + hmac.digest(secret.encode("utf-8"), body, "sha256").hex()
+```json
+{
+  "webhook": {
+    "enabled": true,
+    "url": "http://evolution-signer:8001/events/evolution",
+    "byEvents": false,
+    "base64": false,
+    "events": ["MESSAGES_UPSERT"],
+    "headers": {"Authorization": "Bearer <TOKEN_DE_ORIGEM>"}
+  }
+}
 ```
+
+3. O assinador exige um único cabeçalho de autorização, JSON sem
+   compressão de até 1 MiB, evento `messages.upsert`, instância exata,
+   `data.message` e `data.key.id` preenchido. Origem ausente ou ambígua
+   recebe 401. Token ou instância incorretos recebem 403. Configuração
+   ausente, em branco ou com token igual ao segredo HMAC recebe 503.
+4. A entrega segue para `http://atendeai-api:8000/webhooks/whatsapp`.
+   O assinador envia os bytes originais, sem reserializar o JSON, com
+   `Content-Type: application/json` e um único `X-Hub-Signature-256`
+   no formato `sha256=<hexadecimal minúsculo>`. O cálculo é HMAC-SHA256
+   com a chave em UTF-8. Nenhum cabeçalho da origem é copiado.
+   O assinador devolve o status do receptor sem o conteúdo. Falhas de
+   transporte e redirecionamentos resultam em 502. A deduplicação por
+   ID continua a cargo do AtendeAI.
+
+Para conferir o S4 sem disparar atendimento, o POST anônimo de um JSON
+vazio deve ser recusado mesmo antes da validação do evento. No host,
+rode o primeiro comando. O segundo usa a rede interna do Compose.
+
+```bash
+curl -i -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8000/webhooks/whatsapp
+docker compose exec -T atendeai-api python -c "import httpx; print(httpx.post('http://evolution-signer:8001/events/evolution', json={}).status_code)"
+```
+
+Espere 401 em ambos quando configurados. Um 503 também bloqueia o acesso,
+mas exige revisar a configuração antes do piloto. Evite registrar cabeçalhos,
+corpos, variáveis de ambiente ou saídas completas de `docker compose config`.
+Não habilite o log `WEBHOOKS` da Evolution. O corpo pode conter `apikey`.
+
+#### Respostas do receptor AtendeAI
 
 | Resultado do POST | Significado |
 |---|---|
@@ -159,9 +204,10 @@ exata enviada, a hora e o que aparece no log — e não venda ainda.
 - **Hospedagem 24h:** uma VPS com Docker (estimativa: ~R$ 30–50/mês num plano
   básico) ou PaaS (Render/Railway/Fly.io). Hoje a pilha só roda enquanto o
   computador estiver ligado.
-- **URL pública com HTTPS** para o webhook, se a Evolution e a API não
-  estiverem na mesma máquina (ngrok/Cloudflare Tunnel para teste; domínio
-  próprio com Caddy/Nginx para produção).
+- **HTTPS** com certificado válido para os acessos externos. No Compose
+  de teste o tráfego interno usa HTTP. Se separar os serviços entre hosts,
+  use rede privada e TLS com verificação de certificado, ajuste o destino
+  interno do assinador e repita a recusa anônima em cada ambiente.
 - **Persistência e fila de transbordo humano (resolvido na v0.7.0):**
   tickets em SQLite (`data/atendeai.db`, `ATENDEAI_DB_PATH` para mudar o
   caminho), protocolo sequencial que sobrevive a reinícios, histórico por

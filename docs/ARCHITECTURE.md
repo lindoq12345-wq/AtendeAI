@@ -32,6 +32,7 @@ POST /message/sendText (Evolution API)
 - `app/assistant.py`: combina triagem e busca FAQ e sinaliza casos que precisam de revisão humana. A busca usa a pergunta real do cliente; a consulta curta da categoria só entra como fallback.
 - `app/agents/`: pipeline multiagente — customer (triagem), research (FAQ), executor (bloqueia ações sensíveis) e supervisor (decide revisão humana), coordenados por `orchestrator.py`.
 - `app/llm.py`: resposta opcional via LLM (Gemini por httpx, Anthropic por SDK opcional), com fallback determinístico para FAQ ou regras quando não há chave, a API falha ou a resposta é inválida. O LLM só redige; nunca decide segurança.
+- `app/evolution_signer.py` roda separado, na rede interna `eventos`. Recebe `POST /events/evolution`, valida o token da origem e a instância e encaminha os bytes originais assinados com HMAC-SHA256. A [configuração por instância](WHATSAPP_MVP.md#3-entregar-eventos-assinados-ao-atendeai) fica na Evolution.
 - `app/whatsapp.py` autentica o corpo de `POST /webhooks/whatsapp`, reserva a mensagem no SQLite e agenda em `BackgroundTasks` o envio por `POST /message/sendText/{instance}`.
 - `data/faq.json`: contém conteúdo demonstrativo editável.
 - `tests/`: verifica os comportamentos essenciais, incluindo o webhook com envio simulado.

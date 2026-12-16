@@ -205,8 +205,10 @@ Consulte o [CHANGELOG](CHANGELOG.md) para ver as entregas por versão.
 
 O `POST /webhooks/whatsapp` exige HMAC-SHA256 do corpo original e um ID
 para cada mensagem. Configure `ATENDEAI_WEBHOOK_SECRET` no receptor e no
-assinador. Sem segredo, o POST responde 503. A Evolution 2.3.8 precisa de
-um assinador de confiança antes da rota. Consulte o [contrato de entrada](docs/WHATSAPP_MVP.md).
+assinador. Sem segredo, o POST responde 503. O Compose inclui o serviço
+privado `evolution-signer`, que autentica a Evolution 2.3.8 com um
+`EVOLUTION_WEBHOOK_TOKEN` independente e valida a instância antes de assinar.
+Veja a [configuração do webhook](docs/WHATSAPP_MVP.md#3-entregar-eventos-assinados-ao-atendeai).
 Quando o transporte falha, a API retoma automaticamente pelo SQLite as
 respostas pendentes de texto e as confirmações de mídia. Mantenha o ciclo
 de vida ASGI e o banco persistente entre reinícios. Veja os [estados da fila
