@@ -112,6 +112,13 @@ def test_nome_informado_depois_e_registrado_no_ticket():
     assert identification_status(ticket) == "registrada"
 
 
+def test_nome_nao_e_extraido_sem_pedido_explicito():
+    reply = _reply(NUMBER, "Maria da Silva")
+    assert "Registrei seu nome completo" not in reply
+    ticket = _only_ticket()
+    assert ticket["customer_name"] is None
+
+
 def test_nome_com_prefixo_meu_nome_e_registrado():
     _reply(NUMBER, "Quero negociar minha fatura")
     _reply(NUMBER, "Meu nome é João Pedro Santos")

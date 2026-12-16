@@ -3,6 +3,7 @@ from app.agents.executor_agent import run_executor_agent
 from app.agents.research_agent import run_research_agent
 from app.agents.supervisor_agent import run_supervisor_agent
 from app.llm import generate_reply
+from app.triage import is_human_handoff_request
 
 VERSION = "0.11.0"
 
@@ -22,6 +23,17 @@ def run_orchestrator(message: str, segment: str | None = None) -> dict:
         category=customer["category"],
         segment=segment,
     )
+    direct_handoff = is_human_handoff_request(message)
+    if direct_handoff:
+        supervisor.update({
+            "approved": False,
+            "requires_human": True,
+            "decision": "human_review",
+            "review_reason": "O cliente pediu atendimento humano diretamente.",
+        })
+        customer["suggested_reply"] = (
+            "Claro, vou encaminhar você diretamente para um atendente com o histórico desta conversa."
+        )
 
     faq_match = research["results"][0] if research["results"] else None
     requires_human = supervisor["requires_human"]
@@ -32,7 +44,7 @@ def run_orchestrator(message: str, segment: str | None = None) -> dict:
     else:
         reply, source = customer["suggested_reply"], "rules"
 
-    llm_reply = generate_reply(
+    llm_reply = None if direct_handoff else generate_reply(
         message=message,
         category=customer["category"],
         faq_answer=faq_match["answer"] if faq_match else None,

@@ -45,7 +45,11 @@ from app.handover import get_store, mask_number, reset_store_cache
 from app import remote as remote_module
 from app.identification import IDENTIFICATION_REQUEST, extract_name
 from app.segments import get_segment, requires_identification, segment_name
-from app.triage import analyze_message
+from app.triage import (
+    analyze_message,
+    is_human_handoff_request,
+    is_instruction_override,
+)
 
 logger = logging.getLogger("atendeai.whatsapp")
 
@@ -264,11 +268,20 @@ def _prepare_reply(number: str, text: str, now: datetime, config: dict,
                                  category=resultado["categoria"], protocol=resultado["protocol"],
                                  now=now, config=config)
 
-    # O nome chega numa mensagem isolada, depois do pedido: se parece um
-    # nome completo e não é um pedido conhecido, registra no ticket
-    # pendente deste número (ou só anota na conversa, se não há ticket).
-    name = extract_name(text)
-    if name is not None and analyze_message(text, segment=segment)["category"] == "outros":
+    # Triagem e intenção de handover sempre vêm antes da identificação.
+    triage = analyze_message(text, segment=segment)
+    last_message = store.list_messages(number, client_id=client_id, limit=1)
+    name_was_requested = bool(
+        last_message
+        and last_message[-1]["direction"] == "out"
+        and IDENTIFICATION_REQUEST in last_message[-1]["text"]
+    )
+    name = extract_name(text) if (
+        triage["category"] == "outros"
+        and not is_human_handoff_request(text)
+        and name_was_requested
+    ) else None
+    if name is not None:
         first_name = name.split()[0]
         pending = store.find_open_ticket_without_name(number, client_id)
         if pending is not None:
@@ -293,6 +306,12 @@ def _prepare_reply(number: str, text: str, now: datetime, config: dict,
     result = run_orchestrator(text, segment=config["segment"])
     category = result["agents"]["customer"]["category"]
     category_label = get_segment(config["segment"])["categories"].get(category, {}).get("label", "atendimento")
+    if is_instruction_override(text) and category in get_segment(segment)["sensitive_categories"]:
+        logger.warning(
+            "Instrução indevida bloqueada: categoria=%s número=%s; encaminhamento humano mantido.",
+            category,
+            mask_number(number),
+        )
 
     protocol = ""
     if result["human_review_required"]:
