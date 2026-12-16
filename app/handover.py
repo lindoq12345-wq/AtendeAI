@@ -66,6 +66,8 @@ from datetime import date, datetime
 from pathlib import Path
 from threading import Lock
 
+from app.outbox import SCHEMA as OUTBOX_SCHEMA, Outbox
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "atendeai.db"
 
 STATUSES = ("pendente", "em_atendimento", "resolvido")
@@ -336,6 +338,7 @@ class HandoverStore:
         self.db_path = Path(db_path or os.getenv("ATENDEAI_DB_PATH") or DEFAULT_DB_PATH)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self.outbox = Outbox(self._connect)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -349,7 +352,7 @@ class HandoverStore:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
-            conn.executescript(_SCHEMA)
+            conn.executescript(_SCHEMA + OUTBOX_SCHEMA)
             for table, column, definition in _MIGRATIONS:
                 cols = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
                 if column not in cols:
@@ -1029,6 +1032,32 @@ class HandoverStore:
                 (customer_number, client_id),
             ).fetchone()
         return dict(row) if row else None
+
+    def record_exchange(
+        self, *, customer_number: str, text: str, reply: str, category: str,
+        protocol: str, client_id: str, now: datetime, message_id: str | None = None,
+        instance: str = "",
+    ) -> int | None:
+        """Grava o par de mensagens e, para o webhook, a pendência atomicamente."""
+        stamp = _utcnow_iso(now)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if message_id is not None and conn.execute(
+                "SELECT 1 FROM whatsapp_outbox WHERE client_id=? AND message_id=?",
+                (client_id, message_id),
+            ).fetchone():
+                return None
+            for direction, body in (("in", text), ("out", reply)):
+                row = conn.execute(
+                    """INSERT INTO messages
+                       (client_id, customer_number, direction, text, category, protocol, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (client_id, customer_number, direction, body, category, protocol, stamp),
+                )
+            reply_id = row.lastrowid
+            if message_id is not None:
+                self.outbox.enqueue(conn, reply_id, client_id, message_id, instance)
+            return reply_id
 
     def record_message(
         self,

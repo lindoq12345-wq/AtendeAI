@@ -62,12 +62,13 @@ def main() -> int:
     os.environ["ATENDEAI_WEBHOOK_SECRET"] = secrets.token_hex(32)
     for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY"):
         os.environ.pop(key, None)
-    with TemporaryDirectory() as tmp, TestClient(app) as client:
+    with TemporaryDirectory() as tmp:
         os.environ["ATENDEAI_DB_PATH"] = str(Path(tmp) / "simulacao.db")
-        print("Simulação de conversa no WhatsApp (sem telefone real)")
-        simulate(client, "0000000000000", "Meu pedido está atrasado e ainda não chegou")
-        simulate(client, "0000000000000", "Meu pedido atrasou e quero cancelar")
-        simulate(client, "0000000000000", "Meu pedido veio errado")
+        with TestClient(app) as client:
+            print("Simulação de conversa no WhatsApp (sem telefone real)")
+            simulate(client, "0000000000000", "Meu pedido está atrasado e ainda não chegou")
+            simulate(client, "0000000000000", "Meu pedido atrasou e quero cancelar")
+            simulate(client, "0000000000000", "Meu pedido veio errado")
     print("\nFim da simulação: 3 mensagens recebidas, 3 respostas enviadas.")
     return 0
 

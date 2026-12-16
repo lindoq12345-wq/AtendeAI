@@ -70,7 +70,8 @@ Essa indicação é apenas informativa: não existe fila de atendimento nem enca
 1. Um emissor confiável autentica a origem e assina o corpo da Evolution conforme o [contrato do webhook](WHATSAPP_MVP.md).
 2. O receptor valida o HMAC antes de interpretar o JSON. Descarta eventos alheios, mensagens próprias e grupos. Aceita texto ou mídia com `data.key.id`.
 3. O SQLite reserva o par cliente e ID do evento antes do HTTP 200. Reentregas recebem `ignored` com motivo `duplicate`.
-4. Apenas a primeira entrega agenda o processamento em `BackgroundTasks`. Uma falha entre a reserva e o envio ainda requer recuperação operacional.
+4. A primeira entrega agenda o atendimento em `BackgroundTasks`. O histórico e a pendência de envio são gravados na mesma transação SQLite. Uma interrupção entre a reserva de entrada e a composição ainda requer verificação operacional.
+5. O envio inicial e o monitor do ciclo de vida da API usam `app/outbox.py`. Cada tentativa reserva a resposta antes da chamada ao conector e grava o resultado depois. O monitor retoma as pendências sem executar o atendimento novamente. Veja os [prazos e limites de recuperação](WHATSAPP_MVP.md#recuperação-automática-de-respostas).
 
 ## Decisões e trade-offs
 

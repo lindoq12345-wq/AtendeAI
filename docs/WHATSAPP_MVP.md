@@ -80,11 +80,54 @@ signature = "sha256=" + hmac.digest(secret.encode("utf-8"), body, "sha256").hex(
 | 200 com `ignored` e `duplicate` | ID já reservado para o cliente, sem nova tarefa |
 
 O GET indica que a rota está no ar. Para validar a entrada, teste o POST.
-O SQLite precisa persistir e ser compartilhado pelos processos da mesma
-implantação. Uma reserva evita repetir efeitos mesmo após reinício, mas
-uma queda após a reserva pode interromper o atendimento. Ainda falta uma
-fila persistente para recuperar envios interrompidos. O HTTP 200 não
-comprova a chegada da resposta ao WhatsApp.
+O HTTP 200 da entrada confirma o recebimento do evento. A confirmação do
+envio da resposta é registrada separadamente.
+
+#### Recuperação automática de respostas
+
+Execute a API com o ciclo de vida ASGI habilitado e mantenha o mesmo banco
+SQLite em `ATENDEAI_DB_PATH`, o mesmo cliente e a mesma `EVOLUTION_INSTANCE`
+após reiniciar. O processo retoma a fila sozinho, mesmo sem novos webhooks.
+Uma réplica que usa outro arquivo SQLite não compartilha as reservas.
+
+O AtendeAI grava o par de mensagens e a pendência na mesma transação.
+A resposta à mídia sem legenda é o texto de confirmação com o protocolo.
+O monitor reutiliza a saída de `messages`, sem recriar o ticket ou avançar
+o diagnóstico. A chave de envio é o par cliente e ID da mensagem recebida.
+Uma reentrega do webhook continua retornando `ignored/duplicate`.
+
+- `whatsapp_outbox` guarda uma linha por resposta. Os estados são `pending`,
+  `sending` e `sent`. A baixa mantém o registro com `sent_at` preenchido e
+  `due_at` nulo. As datas da fila são segundos Unix.
+- `whatsapp_attempts` registra início, fim, resultado e tipo de erro de cada
+  tentativa. O conector precisa confirmar o envio. Exceção ou falta de
+  confirmação agenda uma nova tentativa após 1, 2, 4, 8, 16, 32 e depois
+  60 segundos, repetindo esse último intervalo enquanto a falha persistir.
+- A cada meio segundo de ociosidade, o monitor verifica se há trabalho.
+  A reserva de uma tentativa dura 90 segundos. Se o processo cair durante
+  o envio, outro processo pode retomá-lo após esse prazo. A tentativa
+  interrompida fica registrada como `interrupted`.
+
+Para conferir a fila local sem exibir o número ou o texto do cliente, use
+a consulta abaixo no SQLite da implantação.
+
+```sql
+SELECT q.reply_id, q.state, q.attempts, q.due_at, q.sent_at,
+       a.attempt, a.outcome, a.error_type
+FROM whatsapp_outbox q
+LEFT JOIN whatsapp_attempts a ON a.reply_id = q.reply_id
+ORDER BY q.reply_id DESC, a.attempt DESC
+LIMIT 50;
+```
+
+O controle local evita duas tentativas simultâneas durante a reserva.
+Se o conector aceitar a mensagem e a confirmação se perder antes da baixa,
+o reenvio pode duplicar a entrega externa. Para cobrir essa janela, o
+conector também precisa reconhecer a mesma chave de envio ou permitir
+consultar o resultado. A fila começa quando a resposta é gravada. Uma
+queda durante a composição anterior à gravação fica fora dessa recuperação.
+Na atualização de um banco antigo, o histórico anterior não é reenviado
+porque não há comprovação de quais saídas falharam.
 
 ### 4. Mandar as mensagens de teste
 

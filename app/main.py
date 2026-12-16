@@ -20,7 +20,7 @@ from app.remote import get_adapter
 from app.schemas import OrchestrationResponse
 from app.segments import SEGMENTS
 from app.triage import analyze_message
-from app.whatsapp import router as whatsapp_router
+from app.whatsapp import delivery_lifespan, router as whatsapp_router
 
 
 def _basic_password(authorization: str | None) -> str | None:
@@ -131,6 +131,7 @@ def require_painel_auth(
     )
 
 app = FastAPI(
+    lifespan=delivery_lifespan,
     title="AtendeAI",
     description="Assistente de atendimento para classificar solicitações e consultar perguntas frequentes.",
     version="0.11.0",

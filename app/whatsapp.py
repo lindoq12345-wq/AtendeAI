@@ -25,11 +25,14 @@ Configuração por variáveis de ambiente (veja .env.example):
 Este módulo NÃO toca em número de telefone real nem lê QR code: a criação
 da instância e a leitura do QR são passos do dono do número (docs/WHATSAPP_MVP.md).
 """
+import asyncio
 import hmac
 import logging
 import os
 import sqlite3
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
@@ -134,9 +137,39 @@ def send_whatsapp_message(number: str, text: str) -> bool:
     return True
 
 
-def _finish_reply(store, number: str, text: str, reply: str, *, category: str, protocol: str, client_id: str, now: datetime, config: dict, faq_only: bool = False) -> str:
-    """Fecha a resposta: aviso de fora de horário, boas-vindas (1ª
-    conversa do dia) e registro no histórico. Devolve a resposta final."""
+def _send_due() -> bool:
+    config = load_client_config()
+    return get_store().outbox.send_one(config["client_id"], EVOLUTION_INSTANCE, send_whatsapp_message)
+
+
+async def _retry_loop(stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            if await run_in_threadpool(_send_due):
+                continue
+        except Exception:
+            logger.exception("Falha ao consultar ou atualizar fila de saída")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=0.5)
+        except asyncio.TimeoutError:
+            pass
+
+
+@asynccontextmanager
+async def delivery_lifespan(app):
+    """Retoma pendências na inicialização e termina o envio em curso ao sair."""
+    stop = asyncio.Event()
+    worker = asyncio.create_task(_retry_loop(stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        await worker
+
+
+def _finish_reply(number: str, reply: str, *, category: str, protocol: str,
+                  now: datetime, config: dict, faq_only: bool = False) -> tuple[str, str, str]:
+    """Aplica avisos e devolve a resposta final com os dados do histórico."""
     if not faq_only and not is_business_hours(config, now):
         # O rodapé personalizado pode confirmar uma abertura. Sem protocolo
         # persistido, só o texto neutro do segmento é seguro.
@@ -146,17 +179,25 @@ def _finish_reply(store, number: str, text: str, reply: str, *, category: str, p
     if not faq_only and is_first_contact(number, now) and config.get("welcome_enabled", True):
         reply = f"{render_text(config, 'welcome')}\n\n{reply}"
 
+    return reply, category, protocol
+
+
+def compose_reply(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> str:
+    """Uso local sem envio. Só o processamento do webhook alimenta a fila."""
+    now = now or datetime.now()
+    config = config or load_client_config()
+    reply, category, protocol = _prepare_reply(number, text, now, config, message_id)
     try:
-        store.record_message(customer_number=number, direction="in", text=text,
-                             category=category, protocol=protocol, client_id=client_id, now=now)
-        store.record_message(customer_number=number, direction="out", text=reply,
-                             category=category, protocol=protocol, client_id=client_id, now=now)
-    except Exception:  # noqa: BLE001 - histórico é registro, não pode travar a resposta
+        get_store().record_exchange(customer_number=number, text=text, reply=reply,
+                                    category=category, protocol=protocol, now=now,
+                                    client_id=config.get("client_id", "default"))
+    except Exception:
         logger.exception("Falha ao registrar histórico da conversa (resposta já montada)")
     return reply
 
 
-def compose_reply(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> str:
+def _prepare_reply(number: str, text: str, now: datetime, config: dict,
+                   message_id: str | None) -> tuple[str, str, str]:
     """Monta a resposta final: boas-vindas (1ª conversa) + resposta do
     orquestrador ou transbordo com protocolo + aviso de fora de horário.
 
@@ -176,8 +217,6 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
     quando há oferta pendente ou sessão ativa para esse número — um
     "SIM" solto, sem oferta, segue o fluxo normal do bot.
     """
-    now = now or datetime.now()
-    config = config or load_client_config()
     client_id = config.get("client_id", "default")
     # Comandos da sessão remota primeiro: só agem quando há oferta
     # pendente ou sessão ativa para esse número; um "SIM" solto segue o
@@ -191,15 +230,7 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
             is_first_contact(number, now)
         # Sem aviso de fora de horário aqui: encerrar/aprovar uma
         # sessão não é pedido novo, é gestão da sessão em curso.
-        store = get_store()
-        try:
-            store.record_message(customer_number=number, direction="in", text=text,
-                                 category=category, protocol=protocol, client_id=client_id, now=now)
-            store.record_message(customer_number=number, direction="out", text=reply,
-                                 category=category, protocol=protocol, client_id=client_id, now=now)
-        except Exception:  # noqa: BLE001 - histórico é registro, não pode travar a resposta
-            logger.exception("Falha ao registrar histórico da conversa (resposta já montada)")
-        return reply
+        return reply, category, protocol
 
     segment = config["segment"]
     store = get_store()
@@ -222,16 +253,16 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
             resultado = diagnostico_module.responder(
                 store, number=number, message=text, client_id=client_id, now=now,
                 message_id=message_id)
-            return _finish_reply(store, number, text, resultado["reply"],
+            return _finish_reply(number, resultado["reply"],
                                  category=resultado["categoria"], protocol=resultado["protocol"],
-                                 client_id=client_id, now=now, config=config)
+                                 now=now, config=config)
         if analyze_message(text, segment=segment)["category"] in GUIA_CATEGORIAS:
             resultado = diagnostico_module.iniciar(
                 store, number=number, message=text, client_id=client_id, now=now,
                 message_id=message_id)
-            return _finish_reply(store, number, text, resultado["reply"],
+            return _finish_reply(number, resultado["reply"],
                                  category=resultado["categoria"], protocol=resultado["protocol"],
-                                 client_id=client_id, now=now, config=config)
+                                 now=now, config=config)
 
     # O nome chega numa mensagem isolada, depois do pedido: se parece um
     # nome completo e não é um pedido conhecido, registra no ticket
@@ -247,8 +278,8 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
                 f"atendimento (protocolo {pending['protocol']}). Nossa equipe já tem "
                 "seus dados para retornar por este mesmo número."
             )
-            return _finish_reply(store, number, text, reply, category=pending["category"],
-                                 protocol=pending["protocol"], client_id=client_id, now=now, config=config)
+            return _finish_reply(number, reply, category=pending["category"],
+                                 protocol=pending["protocol"], now=now, config=config)
         if store.latest_customer_name(number, client_id) is not None:
             reply = f"Obrigado, {first_name}! Seu nome já está registrado no seu atendimento."
         else:
@@ -257,8 +288,7 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
             # cadastro de clientes — o próximo ticket ainda vai pedir o
             # nome; persistir o nome por número é passo futuro, com o CRM.
             reply = f"Obrigado, {first_name}! Anotei seu nome aqui na conversa."
-        return _finish_reply(store, number, text, reply, category="outros",
-                             protocol="", client_id=client_id, now=now, config=config)
+        return _finish_reply(number, reply, category="outros", protocol="", now=now, config=config)
 
     result = run_orchestrator(text, segment=config["segment"])
     category = result["agents"]["customer"]["category"]
@@ -331,18 +361,31 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
     elif requires_identification(segment, category) and store.latest_customer_name(number, client_id) is None:
         reply = f"{reply}\n\n{IDENTIFICATION_REQUEST}"
 
-    return _finish_reply(store, number, text, reply, category=category,
-                         protocol=protocol, client_id=client_id, now=now, config=config, faq_only=faq_only)
+    return _finish_reply(number, reply, category=category,
+                         protocol=protocol, now=now, config=config, faq_only=faq_only)
+
+
+def _queue_and_send(number: str, text: str, reply: str, *, category: str, protocol: str,
+                    client_id: str, now: datetime, message_id: str | None) -> None:
+    store = get_store()
+    # Chamadas diretas de simulação podem não informar o ID. O webhook sempre exige um.
+    reply_id = store.record_exchange(
+        customer_number=number, text=text, reply=reply, category=category,
+        protocol=protocol, client_id=client_id, now=now,
+        message_id=message_id or uuid4().hex, instance=EVOLUTION_INSTANCE,
+    )
+    if reply_id is not None:
+        store.outbox.send_one(client_id, EVOLUTION_INSTANCE, send_whatsapp_message, reply_id)
 
 
 def process_incoming_message(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> None:
     """Compõe e envia a resposta. Executa em BackgroundTasks, fora do ciclo
     de resposta do webhook."""
-    reply = compose_reply(number, text, now=now, config=config, message_id=message_id)
-    try:
-        send_whatsapp_message(number, reply)
-    except Exception:  # noqa: BLE001 - o webhook já respondeu; só registra
-        logger.exception("Falha ao enviar resposta para %s via Evolution", mask_number(number))
+    now = now or datetime.now()
+    config = config or load_client_config()
+    reply, category, protocol = _prepare_reply(number, text, now, config, message_id)
+    _queue_and_send(number, text, reply, category=category, protocol=protocol,
+                    client_id=config.get("client_id", "default"), now=now, message_id=message_id)
 
 
 def process_incoming_media(number: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> None:
@@ -376,15 +419,8 @@ def process_incoming_media(number: str, now: datetime | None = None, config: dic
         reply = f"{render_text(config, 'welcome')}\n\n{reply}"
     else:
         is_first_contact(number, now)
-    store.record_message(customer_number=number, direction="in",
-                         text="[mídia recebida sem texto]", category="midia",
-                         protocol=protocol, client_id=client_id, now=now)
-    store.record_message(customer_number=number, direction="out", text=reply,
-                         category="midia", protocol=protocol, client_id=client_id, now=now)
-    try:
-        send_whatsapp_message(number, reply)
-    except Exception:  # noqa: BLE001
-        logger.exception("Falha ao enviar confirmação de mídia para %s via Evolution", mask_number(number))
+    _queue_and_send(number, "[mídia recebida sem texto]", reply, category="midia",
+                    protocol=protocol, client_id=client_id, now=now, message_id=message_id)
 
 
 async def _authenticate_webhook(request: Request) -> None:
