@@ -1,7 +1,6 @@
 # AtendeAI + Evolution API (WhatsApp) — pilha de TESTE (MVP).
 # Uso: copie .env.example para .env, ajuste as chaves e rode `docker compose up -d`.
-# Docker NÃO está instalado neste ambiente de desenvolvimento; este arquivo
-# foi validado só pela sintaxe (veja docs/WHATSAPP_MVP.md).
+# Configure o webhook por instância conforme docs/WHATSAPP_MVP.md.
 services:
   postgres:
     image: postgres:15-alpine
@@ -28,10 +27,12 @@ services:
     image: evoapicloud/evolution-api:v2.3.8
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+    networks: [default, eventos]
     environment:
       SERVER_TYPE: http
       SERVER_PORT: "8080"
+      LOG_LEVEL: "ERROR,WARN"
       SERVER_URL: ${EVOLUTION_SERVER_URL:-http://localhost:8080}
       AUTHENTICATION_TYPE: apikey
       AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-troque-esta-chave}
@@ -48,11 +49,24 @@ services:
       redis:
         condition: service_started
 
+  evolution-signer:
+    build: .
+    restart: unless-stopped
+    command: ["uvicorn", "app.evolution_signer:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log", "--no-proxy-headers"]
+    networks: [eventos]
+    environment:
+      EVOLUTION_WEBHOOK_TOKEN: ${EVOLUTION_WEBHOOK_TOKEN:-}
+      EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-atendeai}
+      ATENDEAI_WEBHOOK_SECRET: ${ATENDEAI_WEBHOOK_SECRET:-}
+    depends_on:
+      - atendeai-api
+
   atendeai-api:
     build: .
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    networks: [default, eventos]
     environment:
       EVOLUTION_API_URL: http://evolution-api:8080
       ATENDEAI_WEBHOOK_SECRET: ${ATENDEAI_WEBHOOK_SECRET:-}
@@ -72,6 +86,10 @@ services:
       - ./data:/app/data
     depends_on:
       - evolution-api
+
+networks:
+  eventos:
+    internal: true
 
 volumes:
   evolution_pgdata:
