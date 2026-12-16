@@ -8,7 +8,7 @@ Na versão 0.5.0, o AtendeAI é uma API monolítica pequena construída com Fast
 WhatsApp
     |
     v
-Evolution API (webhook)                Cliente HTTP
+Evolution API + assinador              Cliente HTTP
     |                                       |
     v                                       v
 POST /webhooks/whatsapp              FastAPI (app/main.py)
@@ -32,7 +32,7 @@ POST /message/sendText (Evolution API)
 - `app/assistant.py`: combina triagem e busca FAQ e sinaliza casos que precisam de revisão humana. A busca usa a pergunta real do cliente; a consulta curta da categoria só entra como fallback.
 - `app/agents/`: pipeline multiagente — customer (triagem), research (FAQ), executor (bloqueia ações sensíveis) e supervisor (decide revisão humana), coordenados por `orchestrator.py`.
 - `app/llm.py`: resposta opcional via LLM (Gemini por httpx, Anthropic por SDK opcional), com fallback determinístico para FAQ ou regras quando não há chave, a API falha ou a resposta é inválida. O LLM só redige; nunca decide segurança.
-- `app/whatsapp.py`: adaptador da Evolution API — recebe `messages.upsert` em `POST /webhooks/whatsapp`, responde 200 na hora e processa em `BackgroundTasks` (o webhook precisa responder em 3 a 5 segundos e o LLM pode levar até 10s). Envia a resposta por `POST /message/sendText/{instance}`.
+- `app/whatsapp.py` autentica o corpo de `POST /webhooks/whatsapp`, reserva a mensagem no SQLite e agenda em `BackgroundTasks` o envio por `POST /message/sendText/{instance}`.
 - `data/faq.json`: contém conteúdo demonstrativo editável.
 - `tests/`: verifica os comportamentos essenciais, incluindo o webhook com envio simulado.
 
@@ -67,10 +67,10 @@ Essa indicação é apenas informativa: não existe fila de atendimento nem enca
 
 ## Fluxo do WhatsApp (MVP, Evolution API)
 
-1. A Evolution API entrega `messages.upsert` em `POST /webhooks/whatsapp`.
-2. O webhook ignora eventos que não são mensagem, mensagens próprias (`fromMe`), grupos e mensagens sem texto, e responde 200 imediatamente.
-3. A mensagem vai para `BackgroundTasks`, que roda o orquestrador e envia a resposta pela Evolution API.
-4. O número do remetente vem do `remoteJid`; mensagens de grupo (`@g.us`) são ignoradas.
+1. Um emissor confiável autentica a origem e assina o corpo da Evolution conforme o [contrato do webhook](WHATSAPP_MVP.md).
+2. O receptor valida o HMAC antes de interpretar o JSON. Descarta eventos alheios, mensagens próprias e grupos. Aceita texto ou mídia com `data.key.id`.
+3. O SQLite reserva o par cliente e ID do evento antes do HTTP 200. Reentregas recebem `ignored` com motivo `duplicate`.
+4. Apenas a primeira entrega agenda o processamento em `BackgroundTasks`. Uma falha entre a reserva e o envio ainda requer recuperação operacional.
 
 ## Decisões e trade-offs
 

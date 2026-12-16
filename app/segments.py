@@ -131,7 +131,7 @@ SEGMENTS = {
         ),
         "off_hours": (
             "Obrigado pela mensagem! Nossa equipe atende {hours_label}. "
-            "Seu chamado já ficou registrado e eu sigo por aqui 24h para registrar ocorrências e tirar dúvidas."
+            "Eu sigo por aqui 24h para registrar ocorrências e tirar dúvidas."
         ),
         "media_ack": "Recebi seu arquivo, obrigado. Ele já ficou anexado ao seu chamado (protocolo {protocol}) para a equipe conferir.",
     },
@@ -173,7 +173,7 @@ SEGMENTS = {
         ),
         "off_hours": (
             "Obrigado pela mensagem! Nossa equipe técnica atende {hours_label}. "
-            "Seu chamado já ficou registrado e eu sigo por aqui 24h para registrar ocorrências e tirar dúvidas."
+            "Eu sigo por aqui 24h para registrar ocorrências e tirar dúvidas."
         ),
         "media_ack": "Recebi seu arquivo, obrigado. Ele já ficou anexado ao seu chamado (protocolo {protocol}) para a equipe conferir.",
     },

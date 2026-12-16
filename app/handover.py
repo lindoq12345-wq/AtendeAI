@@ -62,6 +62,7 @@ import os
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
+from threading import Lock
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "atendeai.db"
 
@@ -198,6 +199,14 @@ CREATE TABLE IF NOT EXISTS processed_events (
     created_at TEXT NOT NULL,
     PRIMARY KEY (message_id, client_id)
 );
+-- A reserva do webhook precede todos os efeitos. Não usar processed_events
+-- para isso: o guia precisa gravar o evento junto com a mudança de etapa.
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    client_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (client_id, message_id)
+);
 """
 
 # Índices. Criados DEPOIS da migração: bancos antigos ainda não têm as
@@ -206,7 +215,9 @@ _INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets (status, created_at);
 CREATE INDEX IF NOT EXISTS idx_tickets_client ON tickets (client_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_number ON messages (customer_number, created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_message_id ON tickets (message_id) WHERE message_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_client_message
+    ON tickets (client_id, message_id) WHERE message_id IS NOT NULL;
+DROP INDEX IF EXISTS idx_tickets_message_id;
 CREATE INDEX IF NOT EXISTS idx_remote_events_protocol ON remote_events (protocol, created_at);
 CREATE INDEX IF NOT EXISTS idx_tickets_session ON tickets (remote_session_id) WHERE remote_session_id IS NOT NULL;
 """
@@ -372,6 +383,24 @@ class HandoverStore:
                 (message_id, client_id),
             ).fetchone()
         return dict(row) if row else None
+
+    def claim_delivery(self, client_id: str, message_id: str) -> bool:
+        """Reserva o ID uma vez, inclusive entre processos que compartilham o banco."""
+        # Uma única escrita decide a disputa. Também respeita tickets e eventos
+        # de diagnóstico que já existiam antes da criação de webhook_deliveries.
+        with self._connect() as conn:
+            result = conn.execute(
+                """INSERT INTO webhook_deliveries (client_id, message_id)
+                   SELECT :client, :mid
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM processed_events WHERE client_id = :client AND message_id = :mid
+                   ) AND NOT EXISTS (
+                       SELECT 1 FROM tickets WHERE client_id = :client AND message_id = :mid
+                   )
+                   ON CONFLICT (client_id, message_id) DO NOTHING""",
+                {"client": client_id, "mid": message_id},
+            )
+            return result.rowcount == 1
 
     def has_event(self, message_id: str, client_id: str = "default") -> bool:
         """O evento (message_id) já foi processado para este cliente?"""
@@ -1045,20 +1074,23 @@ class HandoverStore:
 
 _store: HandoverStore | None = None
 _store_path: str | None = None
+_store_lock = Lock()
 
 
 def get_store() -> HandoverStore:
     """Store compartilhado da API (recriado se ATENDEAI_DB_PATH mudar)."""
     global _store, _store_path
     path = os.getenv("ATENDEAI_DB_PATH") or str(DEFAULT_DB_PATH)
-    if _store is None or _store_path != path:
-        _store = HandoverStore(path)
-        _store_path = path
-    return _store
+    with _store_lock:
+        if _store is None or _store_path != path:
+            _store = HandoverStore(path)
+            _store_path = path
+        return _store
 
 
 def reset_store_cache() -> None:
     """Limpa o store em cache (testes)."""
     global _store, _store_path
-    _store = None
-    _store_path = None
+    with _store_lock:
+        _store = None
+        _store_path = None

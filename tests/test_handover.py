@@ -218,11 +218,11 @@ def _payload_midia(message_id="MSG-MIDIA"):
     }
 
 
-def test_webhook_cria_ticket_visivel_no_handover(monkeypatch):
+def test_webhook_cria_ticket_visivel_no_handover(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
 
-    response = client.post("/webhooks/whatsapp", json=_payload("Quero cancelar meu pedido"))
+    response = post_whatsapp(client, _payload("Quero cancelar meu pedido"))
     assert response.status_code == 200
     assert len(sent) == 1
     assert "protocolo" in sent[0][1]
@@ -251,19 +251,20 @@ def test_webhook_cria_ticket_visivel_no_handover(monkeypatch):
     assert len(detail.json()["messages"]) == 2  # entrada + resposta
 
 
-def test_webhook_duplicado_via_api_nao_duplica_ticket(monkeypatch):
+def test_webhook_duplicado_via_api_nao_duplica_ticket(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
-    assert client.post("/webhooks/whatsapp", json=_payload("Quero cancelar meu pedido", "MSG-DUP")).status_code == 200
-    assert client.post("/webhooks/whatsapp", json=_payload("Quero cancelar meu pedido", "MSG-DUP")).status_code == 200
+    assert post_whatsapp(client, _payload("Quero cancelar meu pedido", "MSG-DUP")).status_code == 200
+    assert post_whatsapp(client, _payload("Quero cancelar meu pedido", "MSG-DUP")).status_code == 200
+    assert len(sent) == 1
     listing = client.get("/handover", headers=ADMIN)
     assert listing.json()["total"] == 1
 
 
-def test_midia_sem_texto_gera_ticket_midia(monkeypatch):
+def test_midia_sem_texto_gera_ticket_midia(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
-    assert client.post("/webhooks/whatsapp", json=_payload_midia()).status_code == 200
+    assert post_whatsapp(client, _payload_midia()).status_code == 200
     assert len(sent) == 1
     listing = client.get("/handover", headers=ADMIN)
     assert listing.json()["total"] == 1
@@ -286,11 +287,11 @@ def test_handover_rejeita_status_invalido_e_ticket_inexistente():
     assert client.get("/handover/20261213-9999", headers=ADMIN).status_code == 404
 
 
-def test_handover_paginacao_na_api(monkeypatch):
+def test_handover_paginacao_na_api(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
     for i in range(3):
-        assert client.post("/webhooks/whatsapp", json=_payload(f"Quero cancelar o pedido {i}", f"MSG-PG{i}")).status_code == 200
+        assert post_whatsapp(client, _payload(f"Quero cancelar o pedido {i}", f"MSG-PG{i}")).status_code == 200
     page1 = client.get("/handover", params={"limit": 2, "offset": 0}, headers=ADMIN).json()
     assert (page1["count"], page1["total"]) == (2, 3)
     page2 = client.get("/handover", params={"limit": 2, "offset": 2}, headers=ADMIN).json()

@@ -13,6 +13,7 @@ antes de qualquer venda. O motor já foi provado sem telefone
 ## O que você precisa
 
 - Um computador com Docker e Docker Compose (PC com Docker Desktop, ou uma VPS Linux).
+- Um emissor autenticado que assine os eventos conforme a seção 3. O Compose deste repositório não inclui esse serviço. Sem ele, use apenas o simulador local.
 - Um número de WhatsApp só para o teste, com o celular por perto para ler o QR code.
 - Um segundo celular (ou pedir a alguém) para mandar as mensagens de teste.
 - (Opcional) Chave do Google AI Studio (`GEMINI_API_KEY`) para respostas via LLM.
@@ -25,9 +26,9 @@ antes de qualquer venda. O motor já foi provado sem telefone
 ```bash
 git clone https://github.com/lindoq12345-wq/AtendeAI.git
 cd AtendeAI
-git checkout feat/whatsapp-evolution-mvp   # depois do merge, use a main
+# Use a revisão com a validação de assinatura do webhook.
 cp .env.example .env
-# Edite o .env: troque EVOLUTION_API_KEY e POSTGRES_PASSWORD por valores fortes.
+# Defina EVOLUTION_API_KEY, POSTGRES_PASSWORD e ATENDEAI_WEBHOOK_SECRET com valores fortes e distintos.
 docker compose up -d
 docker compose ps   # os 4 serviços devem estar "running"/"healthy"
 ```
@@ -49,22 +50,41 @@ curl http://localhost:8000/webhooks/whatsapp
    (WhatsApp > Aparelhos conectados > Conectar um aparelho).
 4. Aguarde o status ficar conectado/`open`.
 
-### 3. Apontar o webhook para o AtendeAI
+### 3. Entregar eventos assinados ao AtendeAI
 
-No Manager, na instância `atendeai`, configure o webhook:
+A [Evolution API 2.3.8](https://github.com/EvolutionAPI/evolution-api/blob/2.3.8/src/api/integrations/event/webhook/webhook.controller.ts)
+aceita cabeçalhos configurados e permite gerar um JWT. Esse código não
+calcula a assinatura do corpo exigida pelo AtendeAI. Uma conexão direta
+do Manager à rota será recusada. Um valor fixo no cabeçalho também falha.
 
-- URL: `http://atendeai-api:8000/webhooks/whatsapp`
-  (os dois serviços estão na mesma rede Docker; se a Evolution estiver em
-  outra máquina, use a URL pública da API do AtendeAI)
-- Eventos: ative pelo menos `MESSAGES_UPSERT`.
+Configure o evento `MESSAGES_UPSERT` para um assinador privado que valide a
+origem da entrega e a instância antes de assinar. Restrinja sua entrada à
+Evolution autorizada. Nunca ofereça assinatura pública de conteúdo arbitrário.
+O assinador envia ao `POST /webhooks/whatsapp` o corpo original, incluindo
+`data.key.id`, com `Content-Type: application/json` e um único cabeçalho
+`X-Hub-Signature-256: sha256=<hexadecimal minúsculo>`. Use HTTPS entre hosts.
 
-Alternativa por API:
+O assinador calcula o valor sobre os mesmos bytes que serão enviados. O
+simulador em `scripts/simulate_whatsapp.py` contém um exemplo completo.
 
-```bash
-curl -X POST http://localhost:8080/webhook/set/atendeai \
-  -H "apikey: SUA_CHAVE" -H "Content-Type: application/json" \
-  -d '{"webhook": {"enabled": true, "url": "http://atendeai-api:8000/webhooks/whatsapp", "events": ["MESSAGES_UPSERT"]}}'
+```python
+signature = "sha256=" + hmac.digest(secret.encode("utf-8"), body, "sha256").hex()
 ```
+
+| Resultado do POST | Significado |
+|---|---|
+| 401 ou 403 | Assinatura ausente, ambígua ou inválida |
+| 503 | Segredo ausente ou em branco, ou falha na reserva no banco |
+| 400 | Mensagem processável sem identificador válido |
+| 200 com `received` | Evento reservado para processamento em segundo plano |
+| 200 com `ignored` e `duplicate` | ID já reservado para o cliente, sem nova tarefa |
+
+O GET indica que a rota está no ar. Para validar a entrada, teste o POST.
+O SQLite precisa persistir e ser compartilhado pelos processos da mesma
+implantação. Uma reserva evita repetir efeitos mesmo após reinício, mas
+uma queda após a reserva pode interromper o atendimento. Ainda falta uma
+fila persistente para recuperar envios interrompidos. O HTTP 200 não
+comprova a chegada da resposta ao WhatsApp.
 
 ### 4. Mandar as mensagens de teste
 
@@ -115,8 +135,10 @@ exata enviada, a hora e o que aparece no log — e não venda ainda.
 
 O robô se apresenta na primeira conversa do dia (boas-vindas, escopo,
 limites e aviso anti-golpe), o transbordo humano responde com expectativa
-de fila e número de protocolo, fora do horário da equipe a resposta avisa o
-horário de retorno, e foto/documento/áudio sem texto recebe confirmação com
+de fila e número de protocolo. Fora do expediente, a FAQ do provedor e do
+suporte técnico traz somente a orientação cadastrada quando dispensa revisão
+humana. Sem protocolo, o rodapé de horário usa a versão neutra do segmento.
+Foto, documento ou áudio sem texto recebe confirmação com
 protocolo em vez de silêncio. A primeira conversa do dia vive em memória;
 desde a v0.7.0 o sequencial de protocolo, os tickets e o histórico vivem
 em SQLite e sobrevivem a reinícios.

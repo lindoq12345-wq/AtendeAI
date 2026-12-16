@@ -450,12 +450,12 @@ def test_chat_sim_sem_oferta_nao_cria_sessao(monkeypatch):
     assert all(not t.get("remote_session_id") for t in tickets)
 
 
-def test_webhook_oferece_sessao_e_sim_abre_visualizacao(monkeypatch):
+def test_webhook_oferece_sessao_e_sim_abre_visualizacao(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
     monkeypatch.setattr(whatsapp, "run_orchestrator", _canned_orchestrator("sem_conexao", human=True))
 
-    response = client.post("/webhooks/whatsapp", json=_payload("minha internet caiu e já reiniciei tudo", message_id="MSG-OFERTA"))
+    response = post_whatsapp(client, _payload("minha internet caiu e já reiniciei tudo", message_id="MSG-OFERTA"))
     assert response.status_code == 200
     assert len(sent) == 1
     assert "Quer que um técnico" in sent[0][1]
@@ -465,7 +465,7 @@ def test_webhook_oferece_sessao_e_sim_abre_visualizacao(monkeypatch):
     ticket = listing["items"][0]
     assert ticket["remote_status"] == "oferecida"
 
-    response = client.post("/webhooks/whatsapp", json=_payload("SIM", message_id="MSG-SIM"))
+    response = post_whatsapp(client, _payload("SIM", message_id="MSG-SIM"))
     assert response.status_code == 200
     assert len(sent) == 2
     assert "visualização" in sent[1][1]
@@ -475,14 +475,14 @@ def test_webhook_oferece_sessao_e_sim_abre_visualizacao(monkeypatch):
     assert detail["ticket"]["remote_session_id"] == f"RS-{datetime.now():%Y%m%d}-0001"
 
 
-def test_webhook_nao_oferece_para_faturamento(monkeypatch):
+def test_webhook_nao_oferece_para_faturamento(monkeypatch, post_whatsapp):
     """Contestação vai para o humano, mas sem oferta de sessão remota:
     não há nada para ver na tela."""
     monkeypatch.setenv("ATENDEAI_SEGMENT", "provedor")
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
 
-    response = client.post("/webhooks/whatsapp", json=_payload("fui cobrado a mais na fatura, o valor está errado", message_id="MSG-FATURA"))
+    response = post_whatsapp(client, _payload("fui cobrado a mais na fatura, o valor está errado", message_id="MSG-FATURA"))
     assert response.status_code == 200
     assert len(sent) == 1
     assert "Quer que um técnico" not in sent[0][1]
@@ -492,13 +492,13 @@ def test_webhook_nao_oferece_para_faturamento(monkeypatch):
     assert not listing["items"][0].get("remote_status")
 
 
-def test_webhook_los_vermelha_nao_oferece(monkeypatch):
+def test_webhook_los_vermelha_nao_oferece(monkeypatch, post_whatsapp):
     """LOS vermelha é sintoma de rede externa: ticket sim, oferta não."""
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
     monkeypatch.setattr(whatsapp, "run_orchestrator", _canned_orchestrator("sem_conexao", human=True))
 
-    response = client.post("/webhooks/whatsapp", json=_payload("LOS vermelha, sem internet", message_id="MSG-LOS"))
+    response = post_whatsapp(client, _payload("LOS vermelha, sem internet", message_id="MSG-LOS"))
     assert response.status_code == 200
     assert "Quer que um técnico" not in sent[0][1]
     listing = client.get("/handover", headers=ADMIN).json()

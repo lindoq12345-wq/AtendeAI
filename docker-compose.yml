@@ -55,6 +55,7 @@ services:
       - "8000:8000"
     environment:
       EVOLUTION_API_URL: http://evolution-api:8080
+      ATENDEAI_WEBHOOK_SECRET: ${ATENDEAI_WEBHOOK_SECRET:-}
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-troque-esta-chave}
       EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-atendeai}
       ATENDEAI_SEGMENT: ${ATENDEAI_SEGMENT:-comercio}

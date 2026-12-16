@@ -17,6 +17,7 @@ de protocolo e a fila de transbordo vivem em SQLite (app/handover.py) e
 sobrevivem a reinícios.
 
 Configuração por variáveis de ambiente (veja .env.example):
+  ATENDEAI_WEBHOOK_SECRET  segredo do HMAC-SHA256 de entrada
   EVOLUTION_API_URL   base da Evolution API (ex.: http://localhost:8080)
   EVOLUTION_API_KEY   chave da Evolution API (AUTHENTICATION_API_KEY)
   EVOLUTION_INSTANCE  nome da instância criada na Evolution API
@@ -24,12 +25,15 @@ Configuração por variáveis de ambiente (veja .env.example):
 Este módulo NÃO toca em número de telefone real nem lê QR code: a criação
 da instância e a leitura do QR são passos do dono do número (docs/WHATSAPP_MVP.md).
 """
+import hmac
 import logging
 import os
+import sqlite3
 from datetime import datetime, timedelta
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from app.agents.orchestrator import run_orchestrator
 from app.client_config import is_business_hours, load_client_config, render_text
@@ -91,11 +95,11 @@ def extract_message_text(data: dict) -> str | None:
     if isinstance(message.get("conversation"), str):
         return message["conversation"]
     extended = message.get("extendedTextMessage") or {}
-    if isinstance(extended.get("text"), str):
+    if isinstance(extended, dict) and isinstance(extended.get("text"), str):
         return extended["text"]
     for media_key in ("imageMessage", "videoMessage"):
         media = message.get(media_key) or {}
-        if isinstance(media.get("caption"), str):
+        if isinstance(media, dict) and isinstance(media.get("caption"), str):
             return media["caption"]
     return None
 
@@ -130,16 +134,17 @@ def send_whatsapp_message(number: str, text: str) -> bool:
     return True
 
 
-def _finish_reply(store, number: str, text: str, reply: str, *, category: str, protocol: str, client_id: str, now: datetime, config: dict) -> str:
+def _finish_reply(store, number: str, text: str, reply: str, *, category: str, protocol: str, client_id: str, now: datetime, config: dict, faq_only: bool = False) -> str:
     """Fecha a resposta: aviso de fora de horário, boas-vindas (1ª
     conversa do dia) e registro no histórico. Devolve a resposta final."""
-    if not is_business_hours(config, now):
-        reply = f"{reply}\n\n{render_text(config, 'off_hours')}"
+    if not faq_only and not is_business_hours(config, now):
+        # O rodapé personalizado pode confirmar uma abertura. Sem protocolo
+        # persistido, só o texto neutro do segmento é seguro.
+        hours_config = config if protocol else {**config, "texts": {}}
+        reply = f"{reply}\n\n{render_text(hours_config, 'off_hours')}"
 
-    if config.get("welcome_enabled", True) and is_first_contact(number, now):
+    if not faq_only and is_first_contact(number, now) and config.get("welcome_enabled", True):
         reply = f"{render_text(config, 'welcome')}\n\n{reply}"
-    else:
-        is_first_contact(number, now)
 
     try:
         store.record_message(customer_number=number, direction="in", text=text,
@@ -291,15 +296,13 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
             # a equipe é avisada pelo log e o cliente recebe a orientação
             # do orquestrador, sem número de protocolo inventado.
             reply = (
-                result["suggested_reply"]
-                + "\n\nNão consegui registrar seu pedido na fila agora — "
-                "nossa equipe já foi avisada pelo sistema. Se preferir, "
-                "envie sua mensagem novamente em alguns minutos."
+                "Não consegui registrar seu pedido na fila agora. "
+                "Envie sua mensagem novamente em alguns minutos."
             )
         # A resposta do orquestrador pode trazer orientação importante
         # (ex.: urgência na clínica: procurar pronto atendimento/192).
         guidance = result["suggested_reply"]
-        if guidance and guidance not in reply:
+        if protocol and guidance and guidance not in reply:
             reply = f"{guidance}\n\n{reply}"
         # Guia não resolveu e o problema é no equipamento do cliente:
         # oferece a sessão remota (só em visualização). Nunca para
@@ -315,11 +318,21 @@ def compose_reply(number: str, text: str, now: datetime | None = None, config: d
     # 2ª via, troca de senha do Wi-Fi): a resposta pede o nome completo.
     # Se o nome já está registrado num ticket aberto deste número, não
     # pergunta de novo.
-    if requires_identification(segment, category) and store.latest_customer_name(number, client_id) is None:
+    # Fora do expediente, a orientação pública basta para a FAQ do provedor.
+    # Sem abrir um chamado, não pedir dados nem acrescentar confirmação.
+    faq_only = (
+        segment in {"provedor", "suporte_tecnico"}
+        and not result["human_review_required"]
+        and not is_business_hours(config, now)
+        and bool(result.get("faq_reference"))
+    )
+    if faq_only:
+        reply = result["faq_reference"]["answer"]
+    elif requires_identification(segment, category) and store.latest_customer_name(number, client_id) is None:
         reply = f"{reply}\n\n{IDENTIFICATION_REQUEST}"
 
     return _finish_reply(store, number, text, reply, category=category,
-                         protocol=protocol, client_id=client_id, now=now, config=config)
+                         protocol=protocol, client_id=client_id, now=now, config=config, faq_only=faq_only)
 
 
 def process_incoming_message(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> None:
@@ -357,8 +370,7 @@ def process_incoming_media(number: str, now: datetime | None = None, config: dic
         logger.exception("Falha ao persistir ticket de mídia (protocolo não gerado)")
         protocol = ""
     reply = render_text(config, "media_ack", protocol=protocol) if protocol else (
-        "Recebi sua mídia. Não consegui registrar na fila agora — "
-        "nossa equipe já foi avisada pelo sistema."
+        "Recebi sua mídia. Não consegui registrar na fila agora. Tente novamente em alguns minutos."
     )
     if config.get("welcome_enabled", True) and is_first_contact(number, now):
         reply = f"{render_text(config, 'welcome')}\n\n{reply}"
@@ -375,10 +387,34 @@ def process_incoming_media(number: str, now: datetime | None = None, config: dic
         logger.exception("Falha ao enviar confirmação de mídia para %s via Evolution", mask_number(number))
 
 
+async def _authenticate_webhook(request: Request) -> None:
+    """Autentica os bytes recebidos antes de interpretar ou persistir o evento."""
+    secret = os.getenv("ATENDEAI_WEBHOOK_SECRET", "")
+    if not secret.strip():
+        logger.error("Webhook indisponível: segredo de entrada não configurado")
+        raise HTTPException(503, "Webhook indisponível")
+    signatures = request.headers.getlist("X-Hub-Signature-256")
+    if len(signatures) != 1 or not signatures[0].isascii():
+        logger.warning("Webhook recusado: assinatura ausente ou malformada")
+        raise HTTPException(401, "Assinatura obrigatória")
+    digest = hmac.digest(secret.encode("utf-8"), await request.body(), "sha256").hex()
+    if not hmac.compare_digest(signatures[0], "sha256=" + digest):
+        logger.warning("Webhook recusado: assinatura inválida")
+        raise HTTPException(403, "Assinatura inválida")
+
+
+def _reserve_delivery(message_id: str) -> dict | None:
+    # A tarefa usa a mesma configuração da reserva, mesmo se o arquivo mudar.
+    config = load_client_config()
+    if get_store().claim_delivery(config["client_id"], message_id):
+        return config
+    return None
+
+
 @router.post("/webhooks/whatsapp")
 async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
-    """Recebe eventos da Evolution API. Responde imediatamente (200) e
-    processa a mensagem em segundo plano."""
+    """Agenda cada mensagem autenticada da Evolution no máximo uma vez."""
+    await _authenticate_webhook(request)
     try:
         payload = await request.json()
     except Exception:  # noqa: BLE001 - corpo inválido não pode travar o webhook
@@ -388,7 +424,11 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
         return {"status": "ignored", "event": payload.get("event") if isinstance(payload, dict) else None}
 
     data = payload.get("data") or {}
+    if not isinstance(data, dict):
+        return {"status": "ignored", "reason": "invalid_data"}
     key = data.get("key") or {}
+    if not isinstance(key, dict) or not isinstance(key.get("remoteJid"), str):
+        return {"status": "ignored", "reason": "invalid_key"}
     if key.get("fromMe"):
         return {"status": "ignored", "reason": "from_me"}
 
@@ -396,17 +436,27 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
     if not number:
         return {"status": "ignored", "reason": "no_text"}
 
+    if not isinstance(data.get("message"), dict):
+        return {"status": "ignored", "reason": "no_text"}
     text = extract_message_text(data)
-    # Id da mensagem na Evolution (key.id): é ele que impede ticket
-    # duplicado quando a Evolution reenvia o mesmo webhook.
-    message_id = key.get("id") if isinstance(key.get("id"), str) else None
+    if not text and not has_media(data):
+        return {"status": "ignored", "reason": "no_text"}
+
+    message_id = key.get("id")
+    if not isinstance(message_id, str) or not message_id.strip():
+        raise HTTPException(400, "Mensagem sem identificador")
+    try:
+        config = await run_in_threadpool(_reserve_delivery, message_id)
+    except (sqlite3.Error, OSError) as exc:
+        logger.error("Webhook indisponível: falha ao reservar evento")
+        raise HTTPException(503, "Webhook indisponível") from exc
+    if config is None:
+        return {"status": "ignored", "reason": "duplicate"}
     if text:
-        background_tasks.add_task(process_incoming_message, number, text, message_id=message_id)
+        background_tasks.add_task(process_incoming_message, number, text, config=config, message_id=message_id)
         return {"status": "received"}
-    if has_media(data):
-        background_tasks.add_task(process_incoming_media, number, message_id=message_id)
-        return {"status": "received", "media": True}
-    return {"status": "ignored", "reason": "no_text"}
+    background_tasks.add_task(process_incoming_media, number, config=config, message_id=message_id)
+    return {"status": "received", "media": True}
 
 
 @router.get("/webhooks/whatsapp")
