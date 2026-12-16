@@ -203,9 +203,16 @@ Consulte o [CHANGELOG](CHANGELOG.md) para ver as entregas por versão.
 
 ## WhatsApp (MVP de teste)
 
-O adaptador da Evolution API recebe mensagens em `POST /webhooks/whatsapp`,
-responde 200 na hora e processa em segundo plano (o LLM pode levar até 10s).
-Simulação completa sem telefone real:
+O `POST /webhooks/whatsapp` exige HMAC-SHA256 do corpo original e um ID
+para cada mensagem. Configure `ATENDEAI_WEBHOOK_SECRET` no receptor e no
+assinador. Sem segredo, o POST responde 503. A Evolution 2.3.8 precisa de
+um assinador de confiança antes da rota. Consulte o [contrato de entrada](docs/WHATSAPP_MVP.md).
+Quando o transporte falha, a API retoma automaticamente pelo SQLite as
+respostas pendentes de texto e as confirmações de mídia. Mantenha o ciclo
+de vida ASGI e o banco persistente entre reinícios. Veja os [estados da fila
+e limites da confirmação](docs/WHATSAPP_MVP.md#recuperação-automática-de-respostas).
+
+O simulador local cria um segredo descartável e substitui o transporte.
 
 ```
 .venv/bin/python scripts/simulate_whatsapp.py

@@ -104,7 +104,7 @@ def test_fora_de_horario_avisa_horario_de_retorno():
     assert "192" in reply
 
 
-def test_midia_sem_texto_recebe_confirmacao_com_protocolo(monkeypatch):
+def test_midia_sem_texto_recebe_confirmacao_com_protocolo(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda n, t: sent.append((n, t)) or True)
     payload = {
@@ -115,7 +115,7 @@ def test_midia_sem_texto_recebe_confirmacao_com_protocolo(monkeypatch):
             "message": {"documentMessage": {"fileName": "pedido.pdf"}},
         },
     }
-    response = client.post("/webhooks/whatsapp", json=payload)
+    response = post_whatsapp(client, payload)
     assert response.json() == {"status": "received", "media": True}
     assert len(sent) == 1
     assert "protocolo" in sent[0][1]

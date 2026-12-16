@@ -25,11 +25,11 @@ def _payload(text=None, **overrides):
     return {"event": "messages.upsert", "instance": "atendeai", "data": data}
 
 
-def test_webhook_responde_e_envia_resposta(monkeypatch):
+def test_webhook_responde_e_envia_resposta(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
 
-    response = client.post("/webhooks/whatsapp", json=_payload("Meu pedido está atrasado e ainda não chegou"))
+    response = post_whatsapp(client, _payload("Meu pedido está atrasado e ainda não chegou"))
     assert response.status_code == 200
     assert response.json() == {"status": "received"}
 
@@ -39,57 +39,57 @@ def test_webhook_responde_e_envia_resposta(monkeypatch):
     assert "acompanhar o status do pedido" in text
 
 
-def test_webhook_ignora_mensagens_proprias(monkeypatch):
+def test_webhook_ignora_mensagens_proprias(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
 
     payload = _payload("Meu pedido está atrasado")
     payload["data"]["key"]["fromMe"] = True
-    response = client.post("/webhooks/whatsapp", json=payload)
+    response = post_whatsapp(client, payload)
     assert response.status_code == 200
     assert response.json()["status"] == "ignored"
     assert sent == []
 
 
-def test_webhook_ignora_eventos_que_nao_sao_mensagem(monkeypatch):
+def test_webhook_ignora_eventos_que_nao_sao_mensagem(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
 
-    response = client.post("/webhooks/whatsapp", json={"event": "connection.update", "data": {}})
+    response = post_whatsapp(client, {"event": "connection.update", "data": {}})
     assert response.status_code == 200
     assert response.json()["status"] == "ignored"
     assert sent == []
 
 
-def test_webhook_ignora_mensagem_sem_texto(monkeypatch):
+def test_webhook_ignora_mensagem_sem_texto(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
 
-    response = client.post("/webhooks/whatsapp", json=_payload())
+    response = post_whatsapp(client, _payload())
     assert response.status_code == 200
     assert response.json()["status"] == "ignored"
     assert sent == []
 
 
-def test_webhook_ignora_grupos(monkeypatch):
+def test_webhook_ignora_grupos(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
 
     payload = _payload("Meu pedido está atrasado")
     payload["data"]["key"]["remoteJid"] = "120363012345678@g.us"
-    response = client.post("/webhooks/whatsapp", json=payload)
+    response = post_whatsapp(client, payload)
     assert response.status_code == 200
     assert response.json()["status"] == "ignored"
     assert sent == []
 
 
-def test_webhook_le_texto_estendido(monkeypatch):
+def test_webhook_le_texto_estendido(monkeypatch, post_whatsapp):
     sent = []
     monkeypatch.setattr(whatsapp, "send_whatsapp_message", lambda number, text: sent.append((number, text)) or True)
 
     payload = _payload()
     payload["data"]["message"] = {"extendedTextMessage": {"text": "Quero cancelar meu pedido"}}
-    response = client.post("/webhooks/whatsapp", json=payload)
+    response = post_whatsapp(client, payload)
     assert response.status_code == 200
     assert response.json() == {"status": "received"}
     assert len(sent) == 1

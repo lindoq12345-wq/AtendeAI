@@ -1,4 +1,25 @@
+import hmac
+import json
+import secrets
+
 import pytest
+
+
+@pytest.fixture
+def post_whatsapp(monkeypatch):
+    """Assina os bytes enviados pelos testes funcionais, sem alterar o servidor."""
+    secret = secrets.token_hex(32)
+    monkeypatch.setenv("ATENDEAI_WEBHOOK_SECRET", secret)
+
+    def post(client, payload):
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+        digest = hmac.digest(secret.encode(), body, "sha256").hex()
+        return client.post(
+            "/webhooks/whatsapp", content=body,
+            headers={"Content-Type": "application/json", "X-Hub-Signature-256": f"sha256={digest}"},
+        )
+
+    return post
 
 
 @pytest.fixture(autouse=True)
