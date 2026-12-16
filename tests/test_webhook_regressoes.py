@@ -226,3 +226,12 @@ def test_recusa_nao_consome_id(channel, post_whatsapp):
     assert client.post(URL, json=payload).status_code == 401
     assert post_whatsapp(client, payload).json() == {"status": "received"}
     assert len(sent) == 1
+
+
+def test_reserva_libera_banco_apos_transacao():
+    store = get_store()
+    assert store.claim_delivery("teste", "FECHAR")
+    with store._connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM webhook_deliveries").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")

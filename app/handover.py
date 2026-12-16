@@ -60,6 +60,8 @@ as funções daqui, não com o SQLite diretamente.
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from threading import Lock
@@ -335,14 +337,15 @@ class HandoverStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        # WAL + espera: dois webhooks simultâneos não se atropelam e o
-        # banco não trava o atendimento quando há escrita concorrente.
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        # O contexto de sqlite3 faz commit/rollback, mas deixa o arquivo
+        # aberto. Feche a conexão ao terminar, inclusive no Windows.
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA journal_mode=WAL")
+            yield conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
