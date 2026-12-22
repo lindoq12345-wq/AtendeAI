@@ -1,8 +1,8 @@
 # AtendeAI — Intelligent Customer-Service Assistant
 
-Multi-agent customer-service API in Python/FastAPI: message triage, local FAQ search, a 4-agent flow (customer, research, executor, supervisor), deterministic safety rules, human review for sensitive actions (payments, cancellations), and optional LLM drafting with rule-based fallback. Automated tests with Pytest.
+An army of agents for one person — on their computer or phone — to create their own business and become an entrepreneur. Multi-agent customer-service API in Python/FastAPI: message triage, local FAQ search, a 4-agent flow (customer, research, executor, supervisor), deterministic safety rules, human review for sensitive actions (payments, cancellations), and optional LLM drafting with rule-based fallback. Automated tests with Pytest.
 
-Self-directed academic portfolio project — built while studying Systems Analysis and Development at Anhanguera. Tech: Python 3.10+, FastAPI, Pydantic, Pytest.
+Self-directed academic portfolio project — built while studying Software Engineering at Anhanguera (in progress, expected Dec 2027). Tech: Python 3.10+, FastAPI, Pydantic, Pytest.
 
 > 🇧🇷 Versão em português abaixo.
 
@@ -14,15 +14,15 @@ Projeto de portfólio acadêmico desenvolvido para demonstrar fundamentos de Eng
 **Formação:** Engenharia de Software — Faculdade Anhanguera
 **Objetivo:** compor portfólio para candidatura a oportunidades de estágio em Engenharia de Software/IA, incluindo processos seletivos previstos para 2027.
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688) ![Status](https://img.shields.io/badge/status-v0.5.0-green)
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688) ![Status](https://img.shields.io/badge/status-v0.11.0-green)
 
 ## Sobre o projeto
 
-O AtendeAI é um protótipo de API que recebe mensagens de clientes, classifica a solicitação, consulta uma base local de perguntas frequentes (FAQ) e coordena um fluxo de quatro agentes. Um LLM, quando configurado, apenas **redige** a resposta ao cliente; as decisões de segurança são regras determinísticas, e ações sensíveis sempre vão para revisão humana.
+O AtendeAI é um exército de agentes para uma só pessoa — no computador ou no celular — para criar o próprio negócio, empreender e criar uma startup. Hoje ele é um protótipo de API que recebe mensagens de clientes, classifica a solicitação, consulta uma base local de perguntas frequentes (FAQ) e coordena um fluxo de quatro agentes. Um LLM, quando configurado, apenas **redige** a resposta ao cliente; as decisões de segurança são regras determinísticas, e ações sensíveis sempre vão para revisão humana.
 
 > **Importante:** este é um projeto independente e demonstrativo, sem vínculo, parceria ou integração oficial com o iFood. Não acessa pedidos, contas, pagamentos nem dados reais de clientes. O cenário de atendimento é fictício e inspirado em problemas comuns de comércio eletrônico e delivery.
 
-## Funcionalidades da versão 0.5.0
+## Funcionalidades
 
 - `GET /` — verifica se a API está disponível.
 - `POST /analyze` — classifica uma mensagem por palavras-chave e sugere uma resposta.
