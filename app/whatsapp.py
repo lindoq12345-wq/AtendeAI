@@ -64,6 +64,7 @@ from app.identification import IDENTIFICATION_REQUEST, extract_name
 from app.meta import (
     authenticate_meta_webhook,
     extract_meta_messages,
+    extract_meta_statuses,
     meta_phone_number_id,
     send_meta_message,
     verify_challenge,
@@ -419,7 +420,13 @@ def _queue_and_send(number: str, text: str, reply: str, *, category: str, protoc
         message_id=message_id or uuid4().hex, instance=_provider_instance(),
     )
     if reply_id is not None:
-        store.outbox.send_one(client_id, _provider_instance(), _provider_sender(), reply_id)
+        sent = store.outbox.send_one(client_id, _provider_instance(), _provider_sender(), reply_id)
+        logger.info("Resposta enfileirada: reply_id=%s enviado=%s", reply_id, sent)
+    else:
+        # record_exchange devolve None quando já existe linha no outbox
+        # para (client_id, message_id): sem este log, a resposta sumia
+        # em silêncio entre o processamento e o envio.
+        logger.info("Resposta sem reply_id: wamid=%s não enviada", message_id or "sem-id")
 
 
 def process_incoming_message(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> None:
@@ -427,6 +434,9 @@ def process_incoming_message(number: str, text: str, now: datetime | None = None
     de resposta do webhook."""
     now = now or datetime.now()
     config = config or load_client_config()
+    # Nunca o texto da mensagem nem o número completo — só o wamid e o
+    # número mascarado, para provar que o background rodou.
+    logger.info("Processando mensagem: wamid=%s de=%s", message_id or "sem-id", mask_number(number))
     reply, category, protocol = _prepare_reply(number, text, now, config, message_id)
     _queue_and_send(number, text, reply, category=category, protocol=protocol,
                     client_id=config.get("client_id", "default"), now=now, message_id=message_id)
@@ -507,6 +517,18 @@ async def _meta_webhook(request: Request, background_tasks: BackgroundTasks):
         return {"status": "ignored", "reason": "invalid_json"}
 
     messages = extract_meta_messages(payload)
+    statuses = extract_meta_statuses(payload)
+    # Antes, todo descarte aqui devolvia 200 OK sem logar nada: não dava
+    # para saber se a mensagem chegou, se era só um recibo de entrega ou
+    # se a entrega falhou na Meta (ex.: 130497, bloqueio de país).
+    logger.info("Webhook Meta recebido: mensagens=%d statuses=%d", len(messages), len(statuses))
+    for status in statuses:
+        detail = (
+            f"code={status['code']} message={status['message']}"
+            if status["code"] is not None
+            else "sem erro"
+        )
+        logger.info("Webhook Meta status: status=%s erro=%s", status["status"], detail)
     if not messages:
         return {"status": "ignored", "reason": "no_messages"}
     received = 0
@@ -518,8 +540,10 @@ async def _meta_webhook(request: Request, background_tasks: BackgroundTasks):
             logger.error("Webhook Meta indisponível: falha ao reservar evento")
             raise HTTPException(503, "Webhook indisponível") from exc
         if config is None:
+            logger.info("Webhook Meta duplicata: wamid=%s", message["id"])
             continue
         received += 1
+        logger.info("Webhook Meta agendada: wamid=%s", message["id"])
         if message["text"]:
             background_tasks.add_task(
                 process_incoming_message, message["from"], message["text"],

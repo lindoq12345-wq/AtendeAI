@@ -392,3 +392,123 @@ def test_extract_meta_messages_ignora_sem_remetente_ou_id():
     assert [m["id"] for m in messages] == ["wamid.HBgMTESTE1"]
     assert messages[0]["from"] == SENDER_NUMBER
     assert messages[0]["text"] == "Válida"
+
+
+def _meta_status(status, code=None, message=None, message_id="wamid.HBgMTESTE1"):
+    status_obj = {
+        "id": message_id, "status": status,
+        "timestamp": "1733836800", "recipient_id": SENDER_NUMBER,
+    }
+    if code is not None:
+        status_obj["errors"] = [{"code": code, "message": message or "", "error_data": {}}]
+    return status_obj
+
+
+def _meta_payload_com_status(messages, statuses):
+    payload = _meta_payload(*messages)
+    payload["entry"][0]["changes"][0]["value"]["statuses"] = statuses
+    return payload
+
+
+def test_extract_meta_statuses_extracao_de_erro():
+    payload = _meta_payload_com_status(
+        [],
+        [
+            _meta_status("failed", code=130497,
+                         message="Business account is restricted from messaging users in this country."),
+            _meta_status("delivered", message_id="wamid.HBgMTESTE2"),
+        ],
+    )
+    statuses = meta.extract_meta_statuses(payload)
+    assert len(statuses) == 2
+    assert statuses[0] == {
+        "status": "failed", "code": 130497,
+        "message": "Business account is restricted from messaging users in this country.",
+    }
+    assert statuses[1] == {"status": "delivered", "code": None, "message": None}
+
+
+def test_webhook_meta_loga_contagem_e_status_falha(meta_env, post_meta, monkeypatch, caplog):
+    sent = []
+    monkeypatch.setattr(whatsapp, "send_meta_message", lambda number, text: sent.append((number, text)) or True)
+
+    payload = _meta_payload_com_status(
+        [_meta_message("Meu pedido está atrasado e ainda não chegou")],
+        [_meta_status("failed", code=130497,
+                      message="Business account is restricted from messaging users in this country.")],
+    )
+    with caplog.at_level(logging.INFO, logger="atendeai.whatsapp"):
+        response = post_meta(payload)
+    assert response.status_code == 200
+    assert response.json() == {"status": "received"}
+    assert len(sent) == 1
+
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert "Webhook Meta recebido: mensagens=1 statuses=1" in logged
+    assert "Webhook Meta status: status=failed" in logged
+    assert "code=130497" in logged
+    # O texto da mensagem e o número completo nunca vão para o log.
+    assert "Meu pedido está atrasado" not in logged
+    assert SENDER_NUMBER not in logged
+
+
+def test_webhook_meta_somente_status_falha_loga_erro_e_nao_agenda(
+    meta_env, post_meta, monkeypatch, caplog
+):
+    sent = []
+    monkeypatch.setattr(whatsapp, "send_meta_message", lambda number, text: sent.append((number, text)) or True)
+
+    payload = _meta_payload_com_status(
+        [],
+        [_meta_status("failed", code=130497,
+                      message="Business account is restricted from messaging users in this country.")],
+    )
+    with caplog.at_level(logging.INFO, logger="atendeai.whatsapp"):
+        response = post_meta(payload)
+    assert response.status_code == 200
+    assert response.json()["status"] == "ignored"
+    assert response.json()["reason"] == "no_messages"
+    assert sent == []
+
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert "Webhook Meta recebido: mensagens=0 statuses=1" in logged
+    assert "Webhook Meta status: status=failed" in logged
+    assert "code=130497" in logged
+
+
+def test_webhook_meta_duplicata_loga_duplicata(meta_env, post_meta, monkeypatch, caplog):
+    sent = []
+    monkeypatch.setattr(whatsapp, "send_meta_message", lambda number, text: sent.append((number, text)) or True)
+
+    payload = _meta_payload(_meta_message("Meu pedido está atrasado e ainda não chegou"))
+    with caplog.at_level(logging.INFO, logger="atendeai.whatsapp"):
+        first = post_meta(payload)
+        second = post_meta(payload)
+    assert first.json() == {"status": "received"}
+    assert second.json()["status"] == "ignored"
+    assert second.json()["reason"] == "duplicate"
+    assert len(sent) == 1
+
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert "Webhook Meta duplicata: wamid=wamid.HBgMTESTE1" in logged
+    assert "Webhook Meta agendada: wamid=wamid.HBgMTESTE1" in logged
+
+
+def test_webhook_meta_loga_processamento_e_reply_id(meta_env, post_meta, monkeypatch, caplog):
+    sent = []
+    monkeypatch.setattr(whatsapp, "send_meta_message", lambda number, text: sent.append((number, text)) or True)
+
+    with caplog.at_level(logging.INFO, logger="atendeai.whatsapp"):
+        response = post_meta(_meta_payload(
+            _meta_message("Meu pedido está atrasado e ainda não chegou")))
+    assert response.status_code == 200
+    assert response.json() == {"status": "received"}
+    assert len(sent) == 1
+
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert "Processando mensagem: wamid=wamid.HBgMTESTE1 de=55629****6811" in logged
+    assert "Resposta enfileirada: reply_id=" in logged
+    assert "enviado=True" in logged
+    # Número completo e texto da mensagem nunca vão para o log.
+    assert SENDER_NUMBER not in logged
+    assert "Meu pedido está atrasado" not in logged

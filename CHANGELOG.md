@@ -71,6 +71,26 @@
   `tests/test_meta_adapter.py` (5 casos do normalizador + envio sem
   o 9 sai com o 9 na Graph API mockada). Suíte completa: 294 passed
   (288 anteriores + 6 novos), 1 warning conhecido.
+- Instrumentação do log do webhook Meta (`app/main.py`, `app/meta.py`,
+  `app/whatsapp.py`): o log de sucesso era invisível no Render — as
+  linhas "Resposta enviada" e "Envio confirmado" são `logger.info` e
+  o uvicorn não configura o logger root, então INFO era descartado e
+  só WARNING/ERROR apareciam; por isso as recusas apareciam e o
+  sucesso nunca, e o silêncio do log parecia falha. Agora
+  `logging.basicConfig(level=logging.INFO)` no import do app faz o
+  INFO aparecer. Além disso, o webhook passa a registrar o que antes
+  sumia em silêncio com 200 OK: quantidade de mensagens e de eventos
+  de status recebidos (novo `extract_meta_statuses` em `app/meta.py`,
+  com `status` + `code`/`message` do erro quando há — ex.: 130497,
+  bloqueio de país), wamid agendado ou duplicado, início do
+  processamento em BackgroundTasks (wamid + número mascarado, nunca
+  o texto nem o número completo) e o `reply_id` com o retorno do
+  `send_one` em `_queue_and_send`. Só logs — nenhum comportamento
+  muda. Testes novos: 5 em `tests/test_meta_adapter.py` (extração de
+  status com erro; contagem + status de falha; só status de falha
+  sem agendar; duplicata; processamento e reply_id com caplog).
+  Suíte completa: 299 passed (294 anteriores + 5 novos), 1 warning
+  conhecido.
 
 ## 0.11.0 — Diagnóstico estruturado + painel do técnico
 - Endpoints próprios do painel (decisão do Lindoq, 14/12): a página do

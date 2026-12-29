@@ -1,4 +1,5 @@
 import base64
+import logging
 import os
 import secrets
 from datetime import date
@@ -9,6 +10,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from typing import Literal
+
+# O uvicorn não configura o logger root: sem isto, os logs INFO do app
+# (ex.: "Resposta enviada") são descartados e o Render só mostra
+# WARNING/ERROR — o sucesso do envio ficava invisível e o silêncio do
+# log parecia falha. Vale para o start padrão `uvicorn app.main:app`.
+logging.basicConfig(level=logging.INFO)
 
 from app import diagnostico as diagnostico_module
 from app.agents.orchestrator import run_orchestrator

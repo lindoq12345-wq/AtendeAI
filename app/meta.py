@@ -180,6 +180,41 @@ def extract_meta_messages(payload: dict) -> list[dict]:
     return messages
 
 
+def extract_meta_statuses(payload: dict) -> list[dict]:
+    """Extrai os eventos de status (recibos) de um payload da Meta.
+
+    Formato oficial: entry[].changes[].value.statuses[] — cada status
+    traz 'status' (sent/delivered/read/failed) e, quando a entrega
+    falhou, 'errors' com 'code' e 'message' (ex.: 130497, bloqueio de
+    país). Devolve uma lista de dicts com 'status', 'code' e 'message'
+    (os dois últimos None quando não há erro). Só serve para o log: o
+    processamento nunca depende de um recibo.
+    """
+    statuses: list[dict] = []
+    if not isinstance(payload, dict):
+        return statuses
+    for entry in payload.get("entry") or []:
+        if not isinstance(entry, dict):
+            continue
+        for change in entry.get("changes") or []:
+            if not isinstance(change, dict) or change.get("field") != "messages":
+                continue
+            value = change.get("value") or {}
+            if not isinstance(value, dict):
+                continue
+            for status in value.get("statuses") or []:
+                if not isinstance(status, dict):
+                    continue
+                code = None
+                message = None
+                errors = status.get("errors") or []
+                if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+                    code = errors[0].get("code")
+                    message = errors[0].get("message")
+                statuses.append({"status": status.get("status"), "code": code, "message": message})
+    return statuses
+
+
 def _meta_error_detail(response: httpx.Response) -> str:
     """Detalhe do erro da Meta para o log: code, message, subcode, fbtrace_id.
 
