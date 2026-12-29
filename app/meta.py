@@ -35,8 +35,8 @@ Segurança (mesmas regras do webhook Evolution, plano de testes §1):
   - Privacidade (S7/S8): as mensagens seguem pelo mesmo processamento
     do webhook Evolution — o bot nunca pede CPF no chat (só o nome
     completo, quando o fluxo pede identificação) e nenhum CPF ou senha
-    é gravado. Os logs deste módulo registram só o número mascarado e
-    o ID da mensagem; nunca o texto da mensagem nem os tokens.
+    é gravado. O diagnóstico usa referências abreviadas de mensagens, sem
+    expor número de telefone, texto da mensagem ou tokens.
 
 Este módulo NÃO cria o aplicativo Meta nem o número de teste: esses
 passos são do dono do número (docs/WHATSAPP_MVP.md, seção Meta).
@@ -44,11 +44,13 @@ passos são do dono do número (docs/WHATSAPP_MVP.md, seção Meta).
 import hmac
 import logging
 import os
+import re
 
 import httpx
 from fastapi import HTTPException, Request
 
-from app.handover import mask_number
+from app.meta_events import accepted_ref, numeric_code, objects, trace, values
+from app.outbox import current_reply_id
 
 logger = logging.getLogger("atendeai.meta")
 
@@ -152,51 +154,39 @@ def extract_meta_messages(payload: dict) -> list[dict]:
     'from' (só dígitos), 'id', 'text' (ou None) e 'has_media'.
     """
     messages: list[dict] = []
-    if not isinstance(payload, dict):
-        return messages
-    for entry in payload.get("entry") or []:
-        if not isinstance(entry, dict):
-            continue
-        for change in entry.get("changes") or []:
-            if not isinstance(change, dict) or change.get("field") != "messages":
+    for value in values(payload):
+        for message in objects(value.get("messages")):
+            sender = "".join(ch for ch in str(message.get("from") or "") if ch.isdigit())
+            message_id = message.get("id")
+            if not sender or not isinstance(message_id, str) or not message_id.strip():
                 continue
-            value = change.get("value") or {}
-            if not isinstance(value, dict):
+            text = _extract_text(message)
+            has_media = _has_media(message)
+            if not text and not has_media:
                 continue
-            for message in value.get("messages") or []:
-                if not isinstance(message, dict):
-                    continue
-                sender = "".join(ch for ch in str(message.get("from") or "") if ch.isdigit())
-                message_id = message.get("id")
-                if not sender or not isinstance(message_id, str) or not message_id.strip():
-                    continue
-                text = _extract_text(message)
-                has_media = _has_media(message)
-                if not text and not has_media:
-                    continue
-                messages.append(
-                    {"from": sender, "id": message_id, "text": text, "has_media": has_media}
-                )
+            messages.append(
+                {"from": sender, "id": message_id, "text": text, "has_media": has_media}
+            )
     return messages
 
 
 def _meta_error_detail(response: httpx.Response) -> str:
-    """Detalhe do erro da Meta para o log: code, message, subcode, fbtrace_id.
-
-    Só entram no log os campos de erro da Meta — nunca o token, o
-    número completo nem o texto da mensagem.
-    """
+    """Lista fechada de campos técnicos. O texto livre pode citar o cliente."""
     try:
-        error = (response.json() or {}).get("error") or {}
+        data = response.json()
     except ValueError:
         return "corpo sem JSON"
+    error = data.get("error") if isinstance(data, dict) else None
     if not isinstance(error, dict):
-        return "corpo sem JSON"
+        return "sem detalhe"
     parts = []
-    for key in ("code", "message", "error_subcode", "fbtrace_id"):
-        value = error.get(key)
-        if value is not None and value != "":
-            parts.append(f"{key}={value}")
+    for key in ("code", "error_subcode"):
+        code = numeric_code(error.get(key))
+        if code != "-":
+            parts.append(f"{key}={code}")
+    trace_id = error.get("fbtrace_id")
+    if isinstance(trace_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", trace_id):
+        parts.append(f"fbtrace_id={trace_id}")
     return ", ".join(parts) or "sem detalhe"
 
 
@@ -212,7 +202,7 @@ def normalize_br_mobile(number: str) -> str:
     primeiro dígito após o DDD é 6, 7, 8 ou 9 (faixa de celular;
     fixo começa com 2–5) ganha o 9 de volta após o DDD. Números
     com 13 dígitos (já com o 9), fixos de 12 dígitos e números de
-    outros países não mudam. O log de envio continua mascarado.
+    outros países não mudam. O log de envio omite o número.
     """
     digits = "".join(ch for ch in str(number or "") if ch.isdigit())
     if len(digits) == 12 and digits.startswith("55") and digits[4] in "6789":
@@ -249,10 +239,12 @@ def send_meta_message(number: str, text: str) -> bool:
         # distinguir 401 (token) de 403 (app/permissão). O raise continua
         # — o outbox mantém o retry (E7).
         logger.error(
-            "Envio via Meta recusado: status=%s erro=%s",
+            "Envio via Meta recusado: status=%s erro=%s resposta=%s",
             response.status_code,
             _meta_error_detail(response),
+            current_reply_id.get(),
         )
         raise
-    logger.info("Resposta enviada para %s via Meta (%s)", mask_number(number), response.status_code)
+    trace.info("Meta etapa=aceite http=%d resposta=%s saida=%s",
+               response.status_code, current_reply_id.get(), accepted_ref(response))
     return True

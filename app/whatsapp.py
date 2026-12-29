@@ -69,6 +69,7 @@ from app.meta import (
     verify_challenge,
     whatsapp_provider,
 )
+from app.meta_events import log_receipts, ref, trace
 from app.segments import get_segment, requires_identification, segment_name
 from app.triage import analyze_message
 
@@ -419,6 +420,8 @@ def _queue_and_send(number: str, text: str, reply: str, *, category: str, protoc
         message_id=message_id or uuid4().hex, instance=_provider_instance(),
     )
     if reply_id is not None:
+        if whatsapp_provider() == "meta":
+            trace.info("Meta etapa=fila entrada=%s resposta=%d", ref(message_id), reply_id)
         store.outbox.send_one(client_id, _provider_instance(), _provider_sender(), reply_id)
 
 
@@ -504,10 +507,14 @@ async def _meta_webhook(request: Request, background_tasks: BackgroundTasks):
     try:
         payload = json.loads(raw.decode("utf-8"))
     except Exception:  # noqa: BLE001 - corpo inválido não pode travar o webhook
+        trace.warning("Meta etapa=ignorada motivo=invalid_json")
         return {"status": "ignored", "reason": "invalid_json"}
 
+    receipts = log_receipts(payload)
     messages = extract_meta_messages(payload)
     if not messages:
+        if not receipts:
+            trace.info("Meta etapa=ignorada motivo=no_messages")
         return {"status": "ignored", "reason": "no_messages"}
     received = 0
     media = False
@@ -518,7 +525,9 @@ async def _meta_webhook(request: Request, background_tasks: BackgroundTasks):
             logger.error("Webhook Meta indisponível: falha ao reservar evento")
             raise HTTPException(503, "Webhook indisponível") from exc
         if config is None:
+            trace.info("Meta etapa=duplicada entrada=%s", ref(message["id"]))
             continue
+        trace.info("Meta etapa=entrada entrada=%s", ref(message["id"]))
         received += 1
         if message["text"]:
             background_tasks.add_task(

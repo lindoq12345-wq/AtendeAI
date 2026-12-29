@@ -9,9 +9,13 @@ import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 logger = logging.getLogger("atendeai.outbox")
+# A mesma referência local acompanha o primeiro envio e os reenvios.
+# O transporte continua recebendo apenas o destino e o texto.
+current_reply_id: ContextVar[int | None] = ContextVar("atendeai_reply_id", default=None)
 LEASE_SECONDS = 90
 MAX_DELAY_SECONDS = 60
 # Teto de reenvio: erro permanente (4xx — a Meta não vai aceitar a
@@ -178,6 +182,7 @@ class Outbox:
         job = self.claim(client_id, instance, reply_id)
         if job is None:
             return False
+        token = current_reply_id.set(job.reply_id)
         try:
             error = None if send(job.number, job.text) is True else "NotConfirmed"
         except Exception as exc:
@@ -189,6 +194,8 @@ class Outbox:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if isinstance(status, int):
                 error = f"{error}:{status}"
+        finally:
+            current_reply_id.reset(token)
         if not self.finish(job, error):
             logger.warning("Tentativa expirada, resposta=%d tentativa=%d", job.reply_id, job.attempt)
         elif error and _discarded(job.attempt, error):
