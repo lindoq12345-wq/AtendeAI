@@ -200,10 +200,31 @@ def _meta_error_detail(response: httpx.Response) -> str:
     return ", ".join(parts) or "sem detalhe"
 
 
+def normalize_br_mobile(number: str) -> str:
+    """Normaliza um celular brasileiro para o formato E.164 com o 9.
+
+    A Meta entrega o remetente do webhook como wa_id SEM o 9
+    (ex.: 556281036811) e a lista de permitidos do número de teste
+    compara o destinatário de forma exata com o número cadastrado
+    COM o 9 (5562981036811) — enviar sem o 9 é recusado com 131030
+    ("Recipient phone number not in allowed list"). Por isso, um
+    número brasileiro de 12 dígitos (55 + DDD + 8 dígitos) cujo
+    primeiro dígito após o DDD é 6, 7, 8 ou 9 (faixa de celular;
+    fixo começa com 2–5) ganha o 9 de volta após o DDD. Números
+    com 13 dígitos (já com o 9), fixos de 12 dígitos e números de
+    outros países não mudam. O log de envio continua mascarado.
+    """
+    digits = "".join(ch for ch in str(number or "") if ch.isdigit())
+    if len(digits) == 12 and digits.startswith("55") and digits[4] in "6789":
+        return digits[:4] + "9" + digits[4:]
+    return digits
+
+
 def send_meta_message(number: str, text: str) -> bool:
     """Envia um texto pelo WhatsApp via Graph API. Retorna True se a
     Meta aceitou o envio (HTTP 2xx); qualquer erro levanta exceção e
     cai na fila de reenvio persistente (E7), como no envio Evolution."""
+    number = normalize_br_mobile(number)
     phone_number_id = meta_phone_number_id()
     version = meta_graph_api_version()
     url = f"{GRAPH_API_BASE}/{version}/{phone_number_id}/messages"

@@ -55,6 +55,22 @@
   após 3 tentativas; 500 e ConnectionError com backoff até 10 e
   depois descartados). Suíte completa: 288 passed (285 anteriores +
   3 novos), 1 warning conhecido.
+- Normalização do celular brasileiro no envio Meta (`app/meta.py`):
+  o webhook entrega o remetente como wa_id SEM o 9 (556281036811) e
+  a lista de permitidos do número de teste compara o destinatário de
+  forma exata com o número cadastrado COM o 9 (5562981036811) — o
+  envio sem o 9 era recusado sempre com 131030 ("Recipient phone
+  number not in allowed list"), confirmado por teste direto na Graph
+  API (com o 9 aceito, sem o 9 recusado, mesmo token). Agora
+  `send_meta_message` recoloca o 9 quando o número tem 12 dígitos
+  começando com 55 e o dígito após o DDD é 6, 7, 8 ou 9 (faixa de
+  celular; fixo começa com 2–5). Números com 13 dígitos (já com o
+  9), fixos e números de outros países não mudam; o log continua
+  mascarando o número. Não muda: dedup pelo wamid, webhook, outbox,
+  tokens e variáveis de ambiente. Testes novos: 6 em
+  `tests/test_meta_adapter.py` (5 casos do normalizador + envio sem
+  o 9 sai com o 9 na Graph API mockada). Suíte completa: 294 passed
+  (288 anteriores + 6 novos), 1 warning conhecido.
 
 ## 0.11.0 — Diagnóstico estruturado + painel do técnico
 - Endpoints próprios do painel (decisão do Lindoq, 14/12): a página do
