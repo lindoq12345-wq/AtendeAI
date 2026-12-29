@@ -1,5 +1,37 @@
 # Histórico de versões
 
+## Não lançado — adaptador oficial da Meta Cloud API
+- Adaptador Meta (`app/meta.py`, novo): com `WHATSAPP_PROVIDER=meta`, o
+  webhook (`POST /webhooks/whatsapp`) e o envio passam a usar a API
+  oficial do WhatsApp Business da Meta — verificação GET com
+  `hub.challenge`, autenticação POST com `X-Hub-Signature-256`
+  (HMAC-SHA256 com o App Secret), recebimento no formato oficial da
+  Meta e envio pela Graph API v27.0. O padrão continua sendo a
+  Evolution (`WHATSAPP_PROVIDER` ausente ou `evolution`): nada muda
+  para quem já usa a Evolution. Variáveis novas (`.env.example`):
+  `META_ACCESS_TOKEN`, `META_PHONE_NUMBER_ID`, `META_WABA_ID`,
+  `META_VERIFY_TOKEN`, `META_APP_SECRET` e `META_GRAPH_API_VERSION`.
+  Sem App Secret, o webhook Meta responde 503; sem assinatura, 401;
+  assinatura inválida ou corpo alterado, 403 — as mesmas regras do
+  webhook Evolution (plano de testes §1, S1/S2/S9/S10).
+- O processamento é o mesmo nos dois provedores: orquestrador, guia,
+  identificação, transbordo humano, protocolos, deduplicação pelo ID
+  original da mensagem (wamid) e fila de reenvio persistente (E7).
+  Privacidade (S7/S8) preservada: o bot nunca pede CPF no chat e os
+  logs do adaptador registram só o número mascarado e o ID da mensagem.
+- Testes novos (`tests/test_meta_adapter.py`, 17): verificação do
+  webhook, recusas 401/403/503, corpo alterado, recebimento e resposta,
+  duplicata do mesmo wamid, recibos de entrega ignorados, mídia sem
+  texto, isolamento entre provedores e chamada à Graph API (mockada).
+  Suíte completa: 281 passed (264 anteriores + 17 novos), 1 warning
+  conhecido (Starlette/httpx).
+- Documentação: seção Meta em `docs/WHATSAPP_MVP.md` (criação do app,
+  tokens, cadastro do webhook, validação). Limitação conhecida: no
+  plano gratuito do Render o SQLite é efêmero — a persistência segue
+  pendente e a URL no ar sozinha não homologa o G-V1. Falta, fora
+  deste PR: criar o app Meta + tokens, validar o webhook e rodar as 4
+  conversas do G-V6 (PIL1–PIL4).
+
 ## 0.11.0 — Diagnóstico estruturado + painel do técnico
 - Endpoints próprios do painel (decisão do Lindoq, 14/12): a página do
   painel passa a chamar SÓ `/painel/api/*` — `GET /painel/api/fila`

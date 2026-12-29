@@ -1,9 +1,22 @@
-"""Integração com WhatsApp via Evolution API (MVP de teste).
+"""Integração com WhatsApp via Evolution API (MVP de teste) ou via
+Meta Cloud API oficial (WHATSAPP_PROVIDER=meta, veja app/meta.py).
 
-Fluxo:
+Fluxo Evolution (padrão):
   WhatsApp -> Evolution API -> POST /webhooks/whatsapp (este módulo)
   -> BackgroundTasks roda o orquestrador -> resposta enviada de volta
   pela Evolution API (POST /message/sendText/{instance}).
+
+Fluxo Meta (WHATSAPP_PROVIDER=meta):
+  WhatsApp -> Meta Cloud API -> POST /webhooks/whatsapp (verificação
+  GET com hub.challenge; POST autenticado com X-Hub-Signature-256)
+  -> BackgroundTasks roda o orquestrador -> resposta enviada de volta
+  pela Graph API (POST /{PHONE_NUMBER_ID}/messages).
+
+O processamento da mensagem (orquestrador, guia, identificação,
+transbordo humano, protocolos, deduplicação e fila de reenvio) é o
+mesmo nos dois provedores: só mudam a autenticação do webhook, o
+formato do payload de entrada e o transporte de envio. O padrão
+continua sendo a Evolution — nada muda para quem já usa a Evolution.
 
 Fase 0 (recepção): primeira conversa do dia recebe boas-vindas com escopo,
 limites e aviso anti-golpe do segmento; transbordo humano responde com
@@ -21,6 +34,9 @@ Configuração por variáveis de ambiente (veja .env.example):
   EVOLUTION_API_URL   base da Evolution API (ex.: http://localhost:8080)
   EVOLUTION_API_KEY   chave da Evolution API (AUTHENTICATION_API_KEY)
   EVOLUTION_INSTANCE  nome da instância criada na Evolution API
+  WHATSAPP_PROVIDER   'evolution' (padrão) ou 'meta' — com 'meta', o
+                      webhook e o envio usam a Meta Cloud API oficial
+                      (variáveis META_* em app/meta.py).
 
 Este módulo NÃO toca em número de telefone real nem lê QR code: a criação
 da instância e a leitura do QR são passos do dono do número (docs/WHATSAPP_MVP.md).
@@ -36,6 +52,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi.responses import PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.agents.orchestrator import run_orchestrator
@@ -44,6 +61,14 @@ from app import diagnostico as diagnostico_module
 from app.handover import get_store, mask_number, reset_store_cache
 from app import remote as remote_module
 from app.identification import IDENTIFICATION_REQUEST, extract_name
+from app.meta import (
+    authenticate_meta_webhook,
+    extract_meta_messages,
+    meta_phone_number_id,
+    send_meta_message,
+    verify_challenge,
+    whatsapp_provider,
+)
 from app.segments import get_segment, requires_identification, segment_name
 from app.triage import analyze_message
 
@@ -137,9 +162,28 @@ def send_whatsapp_message(number: str, text: str) -> bool:
     return True
 
 
+def _provider_sender():
+    """Transporte de envio do provedor ativo (Meta ou Evolution)."""
+    if whatsapp_provider() == "meta":
+        return send_meta_message
+    return send_whatsapp_message
+
+
+def _provider_instance() -> str:
+    """Chave da fila de saída do provedor ativo.
+
+    Evolution: o nome da instância. Meta: o ID do número de telefone
+    (ou 'meta', quando ainda não configurado) — a fila separa os
+    envios por provedor, como já separava por instância.
+    """
+    if whatsapp_provider() == "meta":
+        return meta_phone_number_id() or "meta"
+    return EVOLUTION_INSTANCE
+
+
 def _send_due() -> bool:
     config = load_client_config()
-    return get_store().outbox.send_one(config["client_id"], EVOLUTION_INSTANCE, send_whatsapp_message)
+    return get_store().outbox.send_one(config["client_id"], _provider_instance(), _provider_sender())
 
 
 async def _retry_loop(stop: asyncio.Event) -> None:
@@ -372,10 +416,10 @@ def _queue_and_send(number: str, text: str, reply: str, *, category: str, protoc
     reply_id = store.record_exchange(
         customer_number=number, text=text, reply=reply, category=category,
         protocol=protocol, client_id=client_id, now=now,
-        message_id=message_id or uuid4().hex, instance=EVOLUTION_INSTANCE,
+        message_id=message_id or uuid4().hex, instance=_provider_instance(),
     )
     if reply_id is not None:
-        store.outbox.send_one(client_id, EVOLUTION_INSTANCE, send_whatsapp_message, reply_id)
+        store.outbox.send_one(client_id, _provider_instance(), _provider_sender(), reply_id)
 
 
 def process_incoming_message(number: str, text: str, now: datetime | None = None, config: dict | None = None, message_id: str | None = None) -> None:
@@ -447,9 +491,58 @@ def _reserve_delivery(message_id: str) -> dict | None:
     return None
 
 
+async def _meta_webhook(request: Request, background_tasks: BackgroundTasks):
+    """Agenda cada mensagem autenticada da Meta no máximo uma vez.
+
+    Autenticação com o App Secret (X-Hub-Signature-256); deduplicação
+    pelo ID original da mensagem (wamid); o processamento é o mesmo
+    do webhook Evolution — só o formato de entrada muda.
+    """
+    import json
+
+    raw = await authenticate_meta_webhook(request)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception:  # noqa: BLE001 - corpo inválido não pode travar o webhook
+        return {"status": "ignored", "reason": "invalid_json"}
+
+    messages = extract_meta_messages(payload)
+    if not messages:
+        return {"status": "ignored", "reason": "no_messages"}
+    received = 0
+    media = False
+    for message in messages:
+        try:
+            config = await run_in_threadpool(_reserve_delivery, message["id"])
+        except (sqlite3.Error, OSError) as exc:
+            logger.error("Webhook Meta indisponível: falha ao reservar evento")
+            raise HTTPException(503, "Webhook indisponível") from exc
+        if config is None:
+            continue
+        received += 1
+        if message["text"]:
+            background_tasks.add_task(
+                process_incoming_message, message["from"], message["text"],
+                config=config, message_id=message["id"])
+        elif message["has_media"]:
+            media = True
+            background_tasks.add_task(
+                process_incoming_media, message["from"], config=config, message_id=message["id"])
+    if received == 0:
+        return {"status": "ignored", "reason": "duplicate"}
+    return {"status": "received", "media": media} if media else {"status": "received"}
+
+
 @router.post("/webhooks/whatsapp")
 async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
-    """Agenda cada mensagem autenticada da Evolution no máximo uma vez."""
+    """Agenda cada mensagem autenticada no máximo uma vez.
+
+    Com WHATSAPP_PROVIDER=meta, o evento vem da Meta Cloud API
+    (formato oficial); com o padrão, da Evolution API. A autenticação
+    e a deduplicação seguem as mesmas regras nos dois provedores.
+    """
+    if whatsapp_provider() == "meta":
+        return await _meta_webhook(request, background_tasks)
     await _authenticate_webhook(request)
     try:
         payload = await request.json()
@@ -496,13 +589,23 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
 
 
 @router.get("/webhooks/whatsapp")
-def whatsapp_webhook_status():
-    """Saúde do webhook (para conferir se a rota está no ar)."""
+def whatsapp_webhook_status(request: Request):
+    """Saúde do webhook (para conferir se a rota está no ar).
+
+    Com WHATSAPP_PROVIDER=meta e os parâmetros hub.* da Meta, esta
+    rota faz a verificação do webhook: devolve o hub.challenge como
+    texto puro quando o verify token confere (403 quando não confere).
+    Sem os parâmetros, devolve o status do provedor ativo.
+    """
+    if whatsapp_provider() == "meta":
+        challenge = verify_challenge(request.query_params)
+        if challenge is not None:
+            return PlainTextResponse(challenge)
     config = load_client_config()
     return {
         "status": "ok",
-        "instance": EVOLUTION_INSTANCE,
-        "provider": "evolution",
+        "instance": _provider_instance(),
+        "provider": whatsapp_provider(),
         "segment": config["segment"],
         "business_name": config["business_name"],
     }

@@ -268,3 +268,83 @@ Edite `config/cliente.json` (modelo em `config/cliente.exemplo.json`):
   marcados `"example": true` são fictícios e devem ser substituídos pela
   base real do cliente antes de vender.
 - Confira a configuração ativa em `GET /config` e `GET /webhooks/whatsapp`.
+
+## API oficial da Meta (Cloud API) — WHATSAPP_PROVIDER=meta
+
+A Evolution é não-oficial; para o piloto e para vender, o caminho é a
+API oficial do WhatsApp Business da Meta (Cloud API). O adaptador
+(`app/meta.py`, testes em `tests/test_meta_adapter.py`) usa a mesma
+rota do webhook (`POST /webhooks/whatsapp`), o mesmo processamento
+(orquestrador, guia, identificação, transbordo humano, protocolos,
+deduplicação e fila de reenvio) e a mesma fila de saída — só mudam a
+autenticação do webhook, o formato do payload de entrada e o transporte
+de envio (Graph API em vez da Evolution). Com `WHATSAPP_PROVIDER`
+ausente ou `evolution`, nada muda.
+
+### 1. Criar o aplicativo Meta (grátis, sem cartão)
+
+1. Em [Meta for Developers](https://developers.facebook.com/), crie um
+   aplicativo "AtendeAI Universal", caso de uso "Conectar-se com clientes
+   pelo WhatsApp" (WhatsApp > Quickstart > API Setup).
+2. O painel já traz um número de teste e um token temporário (normalmente
+   expira em 24 horas): anote o Access Token, o Test Phone Number, o
+   Phone Number ID e o WhatsApp Business Account ID.
+3. Gere o Verify Token (valor aleatório, por exemplo
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"`) e
+   copie o App Secret (Settings > Basic > App Secret). Não cadastre o
+   seu número pessoal como número comercial.
+4. Não adicione cartão de crédito: a Meta dá conta e número para
+   desenvolvimento sem meio de pagamento. As 1.000 primeiras mensagens
+   de serviço por mês, por número, são gratuitas — as 4 conversas do
+   piloto (G-V6, PIL1–PIL4) cabem no gratuito.
+
+### 2. Configurar o ambiente
+
+No `.env` (ou nas variáveis do Render), preencha:
+
+```bash
+WHATSAPP_PROVIDER=meta
+META_ACCESS_TOKEN=<token de acesso>
+META_PHONE_NUMBER_ID=<phone number id>
+META_WABA_ID=<whatsapp business account id>
+META_VERIFY_TOKEN=<mesmo valor cadastrado no painel da Meta>
+META_APP_SECRET=<app secret>
+META_GRAPH_API_VERSION=v27.0
+```
+
+Sem `META_APP_SECRET`, o webhook Meta responde 503 (indisponível);
+sem assinatura, 401; com assinatura inválida ou corpo alterado, 403
+— as mesmas regras do webhook Evolution (plano de testes §1, S1/S2/S9/S10).
+
+### 3. Cadastrar o webhook no painel da Meta
+
+Em WhatsApp > Configuration > Webhook, cadastre a URL pública da API
+(`https://<sua-api>/webhooks/whatsapp`, HTTPS) e o mesmo Verify Token
+do `.env`, e assine o campo `messages`. A Meta verifica com um GET
+(`hub.mode=subscribe`, `hub.verify_token`, `hub.challenge`) — a API
+devolve o challenge como texto puro quando o token confere (403 quando
+não confere). Confira o status:
+
+```bash
+curl https://<sua-api>/webhooks/whatsapp
+# Esperado: {"status":"ok","instance":"<phone number id>","provider":"meta", ...}
+```
+
+### 4. Validar o recebimento e o envio
+
+Mande as mensagens de teste do número de teste para o número do bot
+(as 4 conversas do piloto estão no plano de testes, seção 11) e
+acompanhe a fila em `GET /handover` (chave de admin). O envio sai pela
+Graph API (`POST https://graph.facebook.com/v27.0/{PHONE_NUMBER_ID}/messages`);
+se falhar, a resposta fica na fila persistente e é reenviada
+automaticamente (E7), como no envio Evolution.
+
+### Limitação conhecida (não resolvida neste PR)
+
+No plano gratuito do Render, o serviço dorme após 15 minutos sem uso
+e o disco local é temporário: o SQLite (tickets, protocolos,
+deduplicação e fila de saída) pode ser perdido num reinício, redeploy
+ou repouso. Por isso, a URL no ar sozinha não homologa o G-V1 — a
+persistência precisa ser resolvida sem custo e validada à parte.
+Enquanto isso, o piloto com a Meta vale como teste, não como prova
+de hospedagem contínua.
