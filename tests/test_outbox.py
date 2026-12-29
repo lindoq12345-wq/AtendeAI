@@ -131,6 +131,78 @@ def test_outbox_guarda_status_http_no_error_type(status_code):
     assert log[0]["error_type"] == f"HTTPStatusError:{status_code}"
 
 
+def test_erro_permanente_400_descartado_apos_tres_tentativas(monkeypatch, caplog):
+    store = get_store()
+    enqueue(store)
+    clock = time.time()
+    monkeypatch.setattr("app.outbox.time.time", lambda: clock)
+
+    def transport(number, reply):
+        raise httpx.HTTPStatusError(
+            "400 error",
+            request=httpx.Request("POST", "https://graph.facebook.com/v27.0/123/messages"),
+            response=httpx.Response(400, json={"error": {"code": 131030}}),
+        )
+
+    for expected_delay in (1, 2):
+        assert store.outbox.send_one(CLIENT, INSTANCE, transport)
+        queue, log = state(store)
+        assert queue[0]["state"] == "pending" and queue[0]["due_at"] == clock + expected_delay
+        assert queue[0]["failed_at"] is None
+        assert log[-1]["error_type"] == "HTTPStatusError:400"
+        clock += expected_delay
+    # 3ª tentativa: erro permanente atingiu o teto — descarta, não reagenda.
+    assert store.outbox.send_one(CLIENT, INSTANCE, transport)
+    queue, log = state(store)
+    assert queue[0]["state"] == "pending" and queue[0]["due_at"] is None
+    assert queue[0]["failed_at"] == clock
+    assert log[-1]["error_type"] == "HTTPStatusError:400"
+    assert len(log) == 3
+    assert "Descartado como erro permanente" in caplog.text
+    # Mesmo muito depois, a linha descartada nunca volta a ser pega.
+    clock += 10_000
+    assert store.outbox.claim(CLIENT, INSTANCE) is None
+    assert store.outbox.send_one(CLIENT, INSTANCE, transport) is False
+
+
+@pytest.mark.parametrize("kind", ["http500", "connection"])
+def test_erro_transitorio_reenviado_ate_dez_tentativas(monkeypatch, caplog, kind):
+    store = get_store()
+    enqueue(store)
+    clock = time.time()
+    monkeypatch.setattr("app.outbox.time.time", lambda: clock)
+
+    def transport_500(number, reply):
+        raise httpx.HTTPStatusError(
+            "500 error",
+            request=httpx.Request("POST", "https://graph.facebook.com/v27.0/123/messages"),
+            response=httpx.Response(500, json={"error": {"code": 1}}),
+        )
+
+    def transport_connection(number, reply):
+        raise ConnectionError("queda do transporte")
+
+    transport = transport_500 if kind == "http500" else transport_connection
+    expected_error = "HTTPStatusError:500" if kind == "http500" else "ConnectionError"
+    for expected_delay in (1, 2, 4, 8, 16, 32, 60, 60, 60):
+        assert store.outbox.send_one(CLIENT, INSTANCE, transport)
+        queue, log = state(store)
+        assert queue[0]["state"] == "pending" and queue[0]["due_at"] == clock + expected_delay
+        assert queue[0]["failed_at"] is None
+        assert log[-1]["error_type"] == expected_error
+        clock += expected_delay
+    # 10ª tentativa: transitório atingiu o teto — descarta, não reagenda.
+    assert store.outbox.send_one(CLIENT, INSTANCE, transport)
+    queue, log = state(store)
+    assert queue[0]["state"] == "pending" and queue[0]["due_at"] is None
+    assert queue[0]["failed_at"] == clock
+    assert len(log) == 10
+    assert "Descartado após 10 tentativas" in caplog.text
+    clock += 10_000
+    assert store.outbox.claim(CLIENT, INSTANCE) is None
+    assert store.outbox.send_one(CLIENT, INSTANCE, transport) is False
+
+
 def test_recupera_reserva_interrompida_e_recusa_baixa_atrasada(monkeypatch):
     store = get_store()
     enqueue(store)

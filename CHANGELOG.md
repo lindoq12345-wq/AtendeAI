@@ -40,6 +40,21 @@
   retry (E7) não muda. Testes novos: 2 em `tests/test_meta_adapter.py`
   (401/403) e 2 em `tests/test_outbox.py` (401/403). Suíte completa:
   285 passed (281 anteriores + 4 novos), 1 warning conhecido.
+- Teto de reenvio do outbox (`app/outbox.py`, `app/handover.py`): uma
+  recusa permanente (HTTP 4xx — 400/131030, 401/190, 403/10) é
+  descartada após 3 tentativas; um erro transitório (5xx, queda de
+  conexão, timeout, sem confirmação) continua com o backoff de sempre
+  até 10 tentativas e depois também é descartado. Antes, uma recusa
+  400 ficava sendo reenviada a cada minuto para sempre — e, quando o
+  bloqueio saísse, as respostas velhas chegariam todas de uma vez. A
+  linha descartada é estacionada (`due_at=None`, nunca mais pega pelo
+  `claim`) e marcada com `failed_at` (coluna nova, via migração leve
+  em bancos antigos). Não muda: sucesso, deduplicação pelo wamid,
+  backoff transitório, tokens, segredos e variáveis de ambiente.
+  Testes novos: 3 em `tests/test_outbox.py` (400/131030 descartado
+  após 3 tentativas; 500 e ConnectionError com backoff até 10 e
+  depois descartados). Suíte completa: 288 passed (285 anteriores +
+  3 novos), 1 warning conhecido.
 
 ## 0.11.0 — Diagnóstico estruturado + painel do técnico
 - Endpoints próprios do painel (decisão do Lindoq, 14/12): a página do
