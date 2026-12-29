@@ -249,6 +249,8 @@ _MIGRATIONS = [
     ("tickets", "suporte_status", "TEXT NOT NULL DEFAULT ''"),
     ("tickets", "resolucao", "TEXT NOT NULL DEFAULT ''"),
     ("tickets", "passo_resolucao", "TEXT NOT NULL DEFAULT ''"),
+    # Teto de reenvio do outbox: marca o descarte sem apagar a linha.
+    ("whatsapp_outbox", "failed_at", "REAL"),
 ]
 
 
