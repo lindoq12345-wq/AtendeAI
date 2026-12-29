@@ -185,3 +185,33 @@ def test_e6_falha_do_destino_sem_vazar_segredos(keys, case, status, caplog):
         response = client.post(ORIGIN, content=event(), headers=headers(token))
     assert response.status_code == status and calls == [signer.WEBHOOK]
     assert all(value not in caplog.text + response.text + str(response.headers) for value in keys)
+
+
+def test_destino_explicito_no_create_app(keys):
+    token, _ = keys
+    dest = "https://api-exemplo.invalid/webhooks/whatsapp"
+    seen = []
+
+    async def forward(req):
+        seen.append(str(req.url))
+        return httpx.Response(200, json={"status": "received"})
+
+    app = signer.create_app(transport=httpx.MockTransport(forward), destination=dest)
+    with TestClient(app) as client:
+        response = client.post(ORIGIN, content=event(), headers=headers(token))
+    assert response.status_code == 200
+    assert seen == [dest]
+
+
+def test_destino_padrao_le_atenadeai_webhook_url(monkeypatch):
+    import importlib
+
+    url = "https://atendeai-wzp1.onrender.com/webhooks/whatsapp"
+    monkeypatch.setenv("ATENDEAI_WEBHOOK_URL", url)
+    importlib.reload(signer)
+    try:
+        assert signer.WEBHOOK == url
+    finally:
+        monkeypatch.delenv("ATENDEAI_WEBHOOK_URL")
+        importlib.reload(signer)
+    assert signer.WEBHOOK == "http://atendeai-api:8000/webhooks/whatsapp"

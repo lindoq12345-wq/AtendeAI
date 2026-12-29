@@ -58,6 +58,9 @@ services:
       EVOLUTION_WEBHOOK_TOKEN: ${EVOLUTION_WEBHOOK_TOKEN:-}
       EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-atendeai}
       ATENDEAI_WEBHOOK_SECRET: ${ATENDEAI_WEBHOOK_SECRET:-}
+      # Destino do webhook da API. O padrão é o endereço interno do Compose;
+      # defina ATENDEAI_WEBHOOK_URL quando a API estiver fora desta rede.
+      ATENDEAI_WEBHOOK_URL: ${ATENDEAI_WEBHOOK_URL:-http://atendeai-api:8000/webhooks/whatsapp}
     depends_on:
       - atendeai-api
 

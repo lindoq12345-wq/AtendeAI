@@ -91,7 +91,9 @@ somente no host local (127.0.0.1). Mantenha a porta do assinador privada.
    `data.message` e `data.key.id` preenchido. Origem ausente ou ambígua
    recebe 401. Token ou instância incorretos recebem 403. Configuração
    ausente, em branco ou com token igual ao segredo HMAC recebe 503.
-4. A entrega segue para `http://atendeai-api:8000/webhooks/whatsapp`.
+4. A entrega segue para `http://atendeai-api:8000/webhooks/whatsapp`
+   (o padrão; configurável com `ATENDEAI_WEBHOOK_URL` no ambiente do
+   assinador quando a API está fora da rede do Compose).
    O assinador envia os bytes originais, sem reserializar o JSON, com
    `Content-Type: application/json` e um único `X-Hub-Signature-256`
    no formato `sha256=<hexadecimal minúsculo>`. O cálculo é HMAC-SHA256

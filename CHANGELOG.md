@@ -1,5 +1,17 @@
 # Histórico de versões
 
+## Não lançado — destino do webhook Evolution configurável
+- Assinador Evolution (`app/evolution_signer.py`): o destino do webhook
+  (`WEBHOOK`) passa a ler `ATENDEAI_WEBHOOK_URL` do ambiente, com o
+  endereço interno do Compose (`http://atendeai-api:8000/webhooks/whatsapp`)
+  como padrão — nada muda para quem já usa o Compose. A variável permite
+  rodar o assinador fora da rede do Compose (ex.: API no Render) sem
+  alterar código. `docker-compose.yml` e `.env.example` documentam a
+  variável; `docs/WHATSAPP_MVP.md` (§3) registra o comportamento.
+- Testes novos (`tests/test_evolution_signer.py`, 2): destino explícito
+  em `create_app(destination=...)` e leitura de `ATENDEAI_WEBHOOK_URL`
+  no padrão do módulo (com restauração do padrão ao final).
+
 ## Não lançado — adaptador oficial da Meta Cloud API
 - Adaptador Meta (`app/meta.py`, novo): com `WHATSAPP_PROVIDER=meta`, o
   webhook (`POST /webhooks/whatsapp`) e o envio passam a usar a API

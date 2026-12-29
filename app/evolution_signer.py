@@ -9,7 +9,13 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 
 logger = logging.getLogger("atendeai.evolution_signer")
-WEBHOOK = "http://atendeai-api:8000/webhooks/whatsapp"
+# Destino do webhook da API de atendimento. O padrão é o endereço interno
+# do Compose (serviço atendeai-api). Quando a API não está na mesma rede
+# (ex.: API no Render e assinador em outro host), defina
+# ATENDEAI_WEBHOOK_URL com a URL pública do webhook.
+WEBHOOK = os.getenv(
+    "ATENDEAI_WEBHOOK_URL", "http://atendeai-api:8000/webhooks/whatsapp"
+)
 MAX_BODY = 1024 * 1024  # Eventos sem mídia em base64.
 
 
