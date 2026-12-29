@@ -307,6 +307,42 @@ def test_send_meta_message_chama_graph_api(meta_env, monkeypatch):
     }
 
 
+@pytest.mark.parametrize(
+    "entrada,esperado",
+    [
+        ("556281036811", "5562981036811"),  # wa_id sem o 9 -> com o 9
+        ("5562981036811", "5562981036811"),  # já com o 9, não muda
+        ("556291234567", "5562991234567"),  # celular, 5º dígito 9
+        ("556232223344", "556232223344"),  # fixo, 5º dígito 3, não muda
+        ("15551234567", "15551234567"),  # outro país, não muda
+    ],
+)
+def test_normalize_br_mobile(entrada, esperado):
+    assert meta.normalize_br_mobile(entrada) == esperado
+
+
+def test_send_meta_message_normaliza_celular_br_sem_o_9(meta_env, monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append({"url": url, "headers": headers, "json": json})
+        return FakeResponse()
+
+    monkeypatch.setattr(meta.httpx, "post", fake_post)
+
+    # O webhook entrega o remetente como wa_id sem o 9; o envio tem
+    # que recolocar o 9, senão a Meta recusa com 131030.
+    assert meta.send_meta_message("556281036811", "Olá!") is True
+    assert len(calls) == 1
+    assert calls[0]["json"]["to"] == "5562981036811"
+
+
 def _meta_error_post(status_code, error_body):
     """Fake da Graph API que devolve um erro HTTP real da Meta (sem rede)."""
 
