@@ -140,7 +140,13 @@ class Outbox:
             error = None if send(job.number, job.text) is True else "NotConfirmed"
         except Exception as exc:
             # A mensagem da exceção pode incluir URL, credencial ou dados pessoais.
+            # Quando a exceção traz a resposta HTTP (httpx.HTTPStatusError),
+            # guarda o status junto ao nome da classe — é o que permite
+            # distinguir 401 (token) de 403 (app/permissão) no painel.
             error = type(exc).__name__
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if isinstance(status, int):
+                error = f"{error}:{status}"
         if not self.finish(job, error):
             logger.warning("Tentativa expirada, resposta=%d tentativa=%d", job.reply_id, job.attempt)
         elif error:
