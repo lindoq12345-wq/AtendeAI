@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Barrier, Event
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -110,6 +111,24 @@ def test_disputa_entre_conexoes_so_envia_uma_vez():
         assert sum(pool.map(compete, stores)) == 1
     assert sent == ["Resposta fixa"]
     assert [r["outcome"] for r in state(store)[1]] == ["sent"]
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_outbox_guarda_status_http_no_error_type(status_code):
+    store = get_store()
+    enqueue(store)
+
+    def transport(number, reply):
+        raise httpx.HTTPStatusError(
+            f"{status_code} error",
+            request=httpx.Request("POST", "https://graph.facebook.com/v27.0/123/messages"),
+            response=httpx.Response(status_code, json={"error": {"code": 190}}),
+        )
+
+    assert store.outbox.send_one(CLIENT, INSTANCE, transport) is True
+    _, log = state(store)
+    assert log[0]["outcome"] == "failed"
+    assert log[0]["error_type"] == f"HTTPStatusError:{status_code}"
 
 
 def test_recupera_reserva_interrompida_e_recusa_baixa_atrasada(monkeypatch):

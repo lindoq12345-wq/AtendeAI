@@ -8,8 +8,10 @@ o que foi enviado — como nos testes do webhook Evolution.
 """
 import hmac
 import json
+import logging
 import secrets
 
+import httpx
 import pytest
 
 import app.meta as meta
@@ -303,6 +305,43 @@ def test_send_meta_message_chama_graph_api(meta_env, monkeypatch):
         "type": "text",
         "text": {"body": "Olá!", "preview_url": False},
     }
+
+
+def _meta_error_post(status_code, error_body):
+    """Fake da Graph API que devolve um erro HTTP real da Meta (sem rede)."""
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return httpx.Response(
+            status_code,
+            json={"error": error_body},
+            request=httpx.Request("POST", url),
+        )
+
+    return fake_post
+
+
+@pytest.mark.parametrize(
+    "status_code,error_body",
+    [
+        (401, {"message": "Invalid OAuth access token.", "type": "OAuthException",
+               "code": 190, "error_subcode": 1234567, "fbtrace_id": "TRACE401"}),
+        (403, {"message": "(#200) Requires whatsapp_business_messaging permission.",
+               "type": "OAuthException", "code": 200, "fbtrace_id": "TRACE403"}),
+    ],
+)
+def test_send_meta_message_erro_http_registra_status_e_codigo(
+    meta_env, monkeypatch, caplog, status_code, error_body
+):
+    monkeypatch.setattr(meta.httpx, "post", _meta_error_post(status_code, error_body))
+    with caplog.at_level(logging.ERROR, logger="atendeai.meta"):
+        with pytest.raises(httpx.HTTPStatusError):
+            meta.send_meta_message(SENDER_NUMBER, "Olá!")
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert str(status_code) in logged
+    assert f"code={error_body['code']}" in logged
+    assert f"fbtrace_id={error_body['fbtrace_id']}" in logged
+    # O token nunca vai para o log.
+    assert "token-acesso-teste" not in logged
 
 
 def test_extract_meta_messages_ignora_sem_remetente_ou_id():

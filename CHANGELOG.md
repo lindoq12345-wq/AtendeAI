@@ -31,6 +31,15 @@
   pendente e a URL no ar sozinha não homologa o G-V1. Falta, fora
   deste PR: criar o app Meta + tokens, validar o webhook e rodar as 4
   conversas do G-V6 (PIL1–PIL4).
+- Instrumentação do erro de envio Meta (`app/meta.py`, `app/outbox.py`):
+  `send_meta_message` passa a registrar no log o status HTTP e o corpo
+  de erro da Meta (`code`, `message`, `error_subcode`, `fbtrace_id`) e
+  o outbox guarda o status em `error_type` (`HTTPStatusError:401`,
+  `HTTPStatusError:403`) — antes o log era cego e não dava para
+  distinguir 401 (token) de 403 (app/permissão). O raise continua: o
+  retry (E7) não muda. Testes novos: 2 em `tests/test_meta_adapter.py`
+  (401/403) e 2 em `tests/test_outbox.py` (401/403). Suíte completa:
+  285 passed (281 anteriores + 4 novos), 1 warning conhecido.
 
 ## 0.11.0 — Diagnóstico estruturado + painel do técnico
 - Endpoints próprios do painel (decisão do Lindoq, 14/12): a página do

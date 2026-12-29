@@ -180,6 +180,26 @@ def extract_meta_messages(payload: dict) -> list[dict]:
     return messages
 
 
+def _meta_error_detail(response: httpx.Response) -> str:
+    """Detalhe do erro da Meta para o log: code, message, subcode, fbtrace_id.
+
+    Só entram no log os campos de erro da Meta — nunca o token, o
+    número completo nem o texto da mensagem.
+    """
+    try:
+        error = (response.json() or {}).get("error") or {}
+    except ValueError:
+        return "corpo sem JSON"
+    if not isinstance(error, dict):
+        return "corpo sem JSON"
+    parts = []
+    for key in ("code", "message", "error_subcode", "fbtrace_id"):
+        value = error.get(key)
+        if value is not None and value != "":
+            parts.append(f"{key}={value}")
+    return ", ".join(parts) or "sem detalhe"
+
+
 def send_meta_message(number: str, text: str) -> bool:
     """Envia um texto pelo WhatsApp via Graph API. Retorna True se a
     Meta aceitou o envio (HTTP 2xx); qualquer erro levanta exceção e
@@ -201,6 +221,17 @@ def send_meta_message(number: str, text: str) -> bool:
         },
         timeout=15.0,
     )
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError:
+        # Sem o status e o corpo do erro, o log era cego: não dava para
+        # distinguir 401 (token) de 403 (app/permissão). O raise continua
+        # — o outbox mantém o retry (E7).
+        logger.error(
+            "Envio via Meta recusado: status=%s erro=%s",
+            response.status_code,
+            _meta_error_detail(response),
+        )
+        raise
     logger.info("Resposta enviada para %s via Meta (%s)", mask_number(number), response.status_code)
     return True
